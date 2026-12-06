@@ -66,6 +66,7 @@ dbc.Card(
     [
         dbc.CardHeader(
             "📊 Visualization Controls",
+            id="controls-header",
             style={
                 "fontWeight": "bold",
                 "fontSize": "20px"
@@ -75,24 +76,28 @@ dbc.Card(
             html.Label("Select File"),
             dcc.Dropdown(
                 id="file-select",
+                className="dark-dropdown",
                 placeholder="Select a file to preview"
             ),
             html.Br(),
             html.Label("X Axis"),
             dcc.Dropdown(
                 id="x-axis-dropdown",
+                className="dark-dropdown",
                 placeholder="Select X-axis"
             ),
             html.Br(),
             html.Label("Y Axis"),
             dcc.Dropdown(
                 id="y-axis-dropdown",
+                className="dark-dropdown",
                 placeholder="Select Y-axis"
             ),
             html.Br(),
             html.Label("Chart Type"),
             dcc.Dropdown(
                 id="chart-type-dropdown",
+                className="dark-dropdown",
                 options=[
                     {"label": "Scatter Plot", "value": "scatter"},
                     {"label": "Box Plot", "value": "box"},
@@ -107,6 +112,7 @@ dbc.Card(
             html.Br()
         ])
     ],
+    id="controls-card",
     style={
         "marginTop": "20px",
         "marginBottom": "20px"
@@ -1494,6 +1500,61 @@ def switch_theme(is_dark):
         "color": "black",
         "minHeight": "100vh",
         "padding": "20px"
+    }
+@app.callback(
+    Output("controls-card", "style"),
+    Input("theme-switch", "value")
+)
+def update_controls_card(is_dark):
+
+    if is_dark:
+        return {
+            "backgroundColor": "#2b2b2b",
+            "color": "white",
+            "border": "1px solid #444",
+            "marginTop": "20px",
+            "marginBottom": "20px"
+        }
+
+    return {
+        "backgroundColor": "white",
+        "color": "black",
+        "border": "1px solid #ddd",
+        "marginTop": "20px",
+        "marginBottom": "20px"
+    }
+#for dropdown dark mode
+@app.callback(
+    [Output("file-select", "style"),
+     Output("x-axis-dropdown", "style"),
+     Output("y-axis-dropdown", "style"),
+     Output("chart-type-dropdown", "style")],
+    Input("theme-switch", "value")
+)
+def update_dropdown_theme(is_dark):
+
+    if is_dark:
+        style = {
+            "backgroundColor": "#333",
+            "color": "white"
+        }
+    else:
+        style = {
+            "backgroundColor": "white",
+            "color": "black"
+        }
+    return style, style, style, style
+@app.callback(
+    Output("controls-header", "style"),
+    Input("theme-switch", "value")
+)
+def update_header(is_dark):
+
+    return {
+        "fontWeight": "bold",
+        "fontSize": "20px",
+        "backgroundColor": "#1f1f1f" if is_dark else "#f8f9fa",
+        "color": "white" if is_dark else "black"
     }
 @app.callback(
     Output("filter-input", "style"),
