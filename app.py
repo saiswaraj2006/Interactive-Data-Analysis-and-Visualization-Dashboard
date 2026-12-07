@@ -234,7 +234,8 @@ dcc.Tabs([
         html.Div(id="common-columns-output")
     ]),
     dcc.Tab(label="Merge", children=[
-        dcc.Dropdown(id="merge-column"),
+        dcc.Dropdown(id="merge-column",
+                     className="dark-dropdown"),
         html.Div(id="merge-output")
     ]),
     dcc.Tab(label="Reports", children=[

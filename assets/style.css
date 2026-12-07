@@ -26,6 +26,39 @@
     background-color: #3a3a3a !important;
     color: white !important;
 }
-body {
-    border: 5px solid red !important;
+.dark-dropdown {
+    color: white !important;
+}
+.dark-dropdown > div,
+.dark-dropdown > div > div {
+    background-color: #2b2b2b !important;
+    color: white !important;
+}
+.dark-dropdown input {
+    color: white !important;
+}
+
+.dark-dropdown * {
+    color: white !important;
+}
+
+.dark-dropdown .Select-placeholder {
+    color: #dcdcdc !important;
+}
+.dark-dropdown div[class*="control"] {
+    background-color: #2b2b2b !important;
+    color: white !important;
+}
+
+.dark-dropdown div[class*="singleValue"] {
+    color: white !important;
+}
+
+.dark-dropdown div[class*="placeholder"] {
+    color: #dcdcdc !important;
+}
+
+.dark-dropdown div[class*="menu"] {
+    background-color: #2b2b2b !important;
+    color: white !important;
 }
