@@ -604,8 +604,10 @@ def strong_correlations(selected_file, contents):
         idx = 0
 
     df = dfs[idx]
-
-    corr = df.corr(numeric_only=True)
+    numeric_df = df.select_dtypes(include="number")
+    if len(numeric_df.columns) > 20:
+        numeric_df = numeric_df.iloc[:, :20]
+    corr = numeric_df.corr()
 
     if corr.empty:
         return ""
@@ -1219,7 +1221,7 @@ def show_duplicates(n_clicks, contents, selected_file):
     if idx >= len(dfs):
         idx = 0
     df = dfs[idx]
-    duplicates = df[df.duplicated()]
+    duplicates = df[df.duplicated()].head(100)
     if duplicates.empty:
         return dbc.Alert(
             "✅ No duplicate rows found",
@@ -1579,6 +1581,18 @@ def update_filter_theme(is_dark):
         "color": "black",
         "border": "1px solid #ccc"
     }
+@app.callback(
+    Output("stored-data", "data"),
+    Input("upload-data", "contents")
+)
+def store_data(contents):
+
+    if contents is None:
+        return None
+    dfs = parse_multiple(contents)
+
+    return [df.to_json(date_format="iso", orient="split")
+            for df in dfs]
 @app.callback(
     [Output("download-data","data"),
      Output("download-toast","is_open")],
