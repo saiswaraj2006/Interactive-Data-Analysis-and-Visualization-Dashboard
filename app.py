@@ -36,6 +36,7 @@ app.layout = html.Div(
         multiple=True#here i changed the format to multiple= True because it also accepts the 
         #multiple uploads of the .csv files
     ),
+    dcc.Store(id="stored-data"),
     html.Small(
         "Tip: Hold Ctrl and select two files together.",
     style={
@@ -386,7 +387,15 @@ def parse_multiple(contents_list):
             except Exception:
                 df = pd.DataFrame()
         dfs.append(df)
-    return dfs
+    return 
+def load_stored_data(stored_data):
+
+    if stored_data is None:
+        return []
+    return [
+        pd.read_json(data, orient="split")
+        for data in stored_data
+    ]
 @app.callback(
     Output("column-select", "labelStyle"),
     Input("theme-switch", "value")
@@ -400,17 +409,21 @@ def update_checklist_labels(is_dark):#this is used in the checklist Dark mode
 @app.callback(
     Output("kpi-cards", "children"),
     Input("file-select", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
-def update_kpis(selected_file, contents):
-    if contents is None:
+def update_kpis(selected_file, stored_data):
+
+    dfs = load_stored_data(stored_data)
+
+    if not dfs:
         return ""
-    dfs = parse_multiple(contents)
 
     idx = selected_file if selected_file is not None else 0
+
     if idx >= len(dfs):
         idx = 0
+
     df = dfs[idx]
     missing_pct = round(
         (df.isna().sum().sum() /
@@ -480,11 +493,15 @@ example ⇓
 @app.callback(
     Output("recommendation-panel", "children"),
     Input("file-select", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
-def recommendations(selected_file, contents):
-    dfs = parse_multiple(contents)
+def recommendations(selected_file, stored_data):
+
+    dfs = load_stored_data(stored_data)
+
+    if not dfs:
+        return ""
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
@@ -526,7 +543,7 @@ def recommendations(selected_file, contents):
 @app.callback(
     Output("insights-panel", "children"),
     Input("file-select", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
 def dataset_insights(selected_file, contents):
@@ -591,7 +608,7 @@ def update_merge_columns(contents):
 @app.callback(
     Output("strong-correlations", "children"),
     Input("file-select", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
 def strong_correlations(selected_file, contents):
@@ -604,37 +621,33 @@ def strong_correlations(selected_file, contents):
         idx = 0
 
     df = dfs[idx]
+
     numeric_df = df.select_dtypes(include="number")
+
+    # Limit columns for performance
     if len(numeric_df.columns) > 20:
         numeric_df = numeric_df.iloc[:, :20]
+
     corr = numeric_df.corr()
 
     if corr.empty:
         return ""
 
     results = []
-    seen = set()
 
-    for col1 in corr.columns:
-        for col2 in corr.columns:
+    from itertools import combinations
 
-            if col1 == col2:
-                continue
+    for col1, col2 in combinations(corr.columns, 2):
 
-            value = abs(corr.loc[col1, col2])
+        value = abs(corr.loc[col1, col2])
 
-            if value >= 0.7:
+        if value >= 0.7:
 
-                key = tuple(sorted([col1, col2]))
-
-                if key not in seen:
-                    seen.add(key)
-
-                    results.append(
-                        html.Li(
-                            f"{col1} ↔ {col2} = {value:.2f}"
-                        )
-                    )
+            results.append(
+                html.Li(
+                    f"{col1} ↔ {col2} = {value:.2f}"
+                )
+            )
 
     if not results:
         return dbc.Alert(
@@ -647,7 +660,7 @@ def strong_correlations(selected_file, contents):
             html.H5("🔥 Strong Correlations"),
             html.Ul(results)
         ])
-    )#for strong correlations
+    )
 @app.callback(
     Output("download-comparison", "data"),
     Input("download-comparison-btn", "n_clicks"),
@@ -656,15 +669,11 @@ def strong_correlations(selected_file, contents):
     prevent_initial_call=True
 )
 def download_comparison(n_clicks, contents, filenames):
-
     if contents is None:
         return None
-
     dfs = parse_multiple(contents)
-
     if len(dfs) < 2:
         return None
-
     df1 = dfs[0]
     df2 = dfs[1]
 
@@ -678,14 +687,14 @@ def download_comparison(n_clicks, contents, filenames):
         filenames[0]: [
             len(df1),
             len(df1.columns),
-            df1.isna().sum().sum(),
-            df1.duplicated().sum()
+            int(df1.isna().sum().sum()),
+            int(df1.duplicated().sum())
         ],
         filenames[1]: [
             len(df2),
             len(df2.columns),
-            df2.isna().sum().sum(),
-            df2.duplicated().sum()
+            int(df2.isna().sum().sum()),
+            int(df2.duplicated().sum())
         ]
     })
 
@@ -697,7 +706,7 @@ def download_comparison(n_clicks, contents, filenames):
 @app.callback(
     Output("missing-chart", "figure"),
     Input("file-select", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
 def missing_values_chart(selected_file, contents):
@@ -727,10 +736,10 @@ def missing_values_chart(selected_file, contents):
 @app.callback(
     Output("outlier-report", "children"),
     Input("file-select", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
-def outlier_report(selected_file, contents):
+def outlier_report(selected_file, stored_data):
 
     dfs = parse_multiple(contents)
 
@@ -780,37 +789,33 @@ def outlier_report(selected_file, contents):
 @app.callback(
     Output("top-correlations", "children"),
     Input("file-select", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
 
 #shows the "Top correlations" between numeric columns 
-
 def top_correlations(selected_file, contents):
-
     dfs = parse_multiple(contents)
-
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
-
     df = dfs[idx]
+    numeric_df = df.select_dtypes(include="number")
 
-    corr = df.corr(numeric_only=True)
+    if len(numeric_df.columns) > 20:
+        numeric_df = numeric_df.iloc[:, :20]
+
+    corr = numeric_df.corr()
 
     if corr.empty:
         return dbc.Alert(
             "No numeric columns found",
             color="warning"
         )
-
     pairs = []
-
-    for col1 in corr.columns:
-        for col2 in corr.columns:
-
-            if col1 != col2:
-
+    from itertools import combinations
+    pairs = []
+    for col1, col2 in combinations(corr.columns, 2):
                 pairs.append(
                     (
                         col1,
@@ -818,32 +823,18 @@ def top_correlations(selected_file, contents):
                         abs(corr.loc[col1, col2])
                     )
                 )
-
-    pairs = sorted(
-        pairs,
+    pairs.sort(
         key=lambda x: x[2],
         reverse=True
     )
 
-    seen = set()
-    top = []
+    top = [
+        html.Li(
+            f"{c1} ↔ {c2} : {val:.2f}"
+        )
+        for c1, c2, val in pairs[:3]
+    ]
 
-    for c1, c2, val in pairs:
-
-        key = tuple(sorted([c1, c2]))
-
-        if key not in seen:
-
-            seen.add(key)
-
-            top.append(
-                html.Li(
-                    f"{c1} ↔ {c2} : {val:.2f}"
-                )
-            )
-
-        if len(top) == 3:
-            break
     return dbc.Card(
         dbc.CardBody([
             html.H5("📈 Top Correlations"),
@@ -1351,7 +1342,7 @@ def common_columns(n_clicks, contents):
 @app.callback(
     Output("quality-score", "children"),
     Input("file-select", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
 #quality status (Excellent/warning/Danger)
@@ -1407,7 +1398,7 @@ def dataset_score(selected_file, contents):
 @app.callback(
     Output("quality-report","children"),
     Input("file-select","value"),
-    State("upload-data","contents"),
+    State("stored-data","data"),
     prevent_initial_call=True
 )
 def quality_report(selected_file, contents):
