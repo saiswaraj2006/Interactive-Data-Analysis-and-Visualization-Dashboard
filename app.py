@@ -387,7 +387,7 @@ def parse_multiple(contents_list):
             except Exception:
                 df = pd.DataFrame()
         dfs.append(df)
-    return 
+    return dfs
 def load_stored_data(stored_data):
 
     if stored_data is None:
@@ -546,8 +546,8 @@ def recommendations(selected_file, stored_data):
     State("stored-data", "data"),
     prevent_initial_call=True
 )
-def dataset_insights(selected_file, contents):
-    dfs = parse_multiple(contents)
+def dataset_insights(selected_file, stored_data):
+    dfs = parse_multiple(stored_data)
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
@@ -611,9 +611,8 @@ def update_merge_columns(contents):
     State("stored-data", "data"),
     prevent_initial_call=True
 )
-def strong_correlations(selected_file, contents):
-
-    dfs = parse_multiple(contents)
+def strong_correlations(selected_file, stored_data):
+    dfs = parse_multiple(stored_data)
 
     idx = selected_file if selected_file is not None else 0
 
@@ -709,9 +708,9 @@ def download_comparison(n_clicks, contents, filenames):
     State("stored-data", "data"),
     prevent_initial_call=True
 )
-def missing_values_chart(selected_file, contents):
+def missing_values_chart(selected_file, stored_data):
 
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
 
     idx = selected_file if selected_file is not None else 0
 
@@ -741,7 +740,7 @@ def missing_values_chart(selected_file, contents):
 )
 def outlier_report(selected_file, stored_data):
 
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
 
     idx = selected_file if selected_file is not None else 0
 
@@ -794,8 +793,8 @@ def outlier_report(selected_file, stored_data):
 )
 
 #shows the "Top correlations" between numeric columns 
-def top_correlations(selected_file, contents):
-    dfs = parse_multiple(contents)
+def top_correlations(selected_file, stored_data):
+    dfs = parse_multiple(stored_data)
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
@@ -1346,8 +1345,8 @@ def common_columns(n_clicks, contents):
     prevent_initial_call=True
 )
 #quality status (Excellent/warning/Danger)
-def dataset_score(selected_file, contents):
-    dfs = parse_multiple(contents)
+def dataset_score(selected_file, stored-data):
+    dfs = parse_multiple(stored-data)
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
