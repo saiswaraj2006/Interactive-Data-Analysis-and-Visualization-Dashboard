@@ -547,7 +547,9 @@ def recommendations(selected_file, stored_data):
     prevent_initial_call=True
 )
 def dataset_insights(selected_file, stored_data):
-    dfs = parse_multiple(stored_data)
+    dfs = load_stored_data(stored_data)
+    if not dfs:
+        return ""
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
@@ -612,8 +614,9 @@ def update_merge_columns(contents):
     prevent_initial_call=True
 )
 def strong_correlations(selected_file, stored_data):
-    dfs = parse_multiple(stored_data)
-
+    dfs = load_stored_data(stored_data)
+    if not dfs:
+        return ""
     idx = selected_file if selected_file is not None else 0
 
     if idx >= len(dfs):
@@ -1345,8 +1348,8 @@ def common_columns(n_clicks, contents):
     prevent_initial_call=True
 )
 #quality status (Excellent/warning/Danger)
-def dataset_score(selected_file, stored-data):
-    dfs = parse_multiple(stored-data)
+def dataset_score(selected_file, stored_data):
+    dfs = parse_multiple(stored_data)
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
@@ -1400,8 +1403,8 @@ def dataset_score(selected_file, stored-data):
     State("stored-data","data"),
     prevent_initial_call=True
 )
-def quality_report(selected_file, contents):
-    dfs = parse_multiple(contents)
+def quality_report(selected_file, stored_data):
+    dfs = parse_multiple(stored_data)
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
