@@ -7,18 +7,31 @@ import dash_bootstrap_components as dbc
 from dash import dash_table
 from dash.dependencies import ALL
 from dash import callback_context
+from itertools import combinations
 app = Dash(__name__, external_stylesheets=[dbc.themes.BOOTSTRAP])
 app.layout = html.Div(
     id="main-container",
     children=[
-        html.H1("Upload Your Dataset Explorer"),
-        dbc.Alert([
-                html.H4("📊 Dataset Explorer Dashboard"),
-                html.P(
-                        "Upload, Analyze, Visualize, Compare and Merge Datasets.")],
-            color="primary"
-        ),
-
+        dbc.Card(dbc.CardBody([
+                html.H2("📊 Dataset Explorer Dashboard",
+                        style={"fontWeight": "700","marginBottom": "10px"}),
+                html.P("Upload, Analyze, Visualize, Compare and Merge Datasets.",
+                style={
+                "fontSize": "18px",
+                "opacity": "0.95"
+                }
+            )
+        ]),
+        style={
+        "background":
+        "linear-gradient(135deg, #2563EB, #4F46E5)",
+        "color": "white",
+        "borderRadius": "18px",
+        "padding": "15px",
+        "border": "none",
+        "boxShadow": "0 12px 30px rgba(37,99,235,0.25)"
+        }
+    ),
     dbc.Switch(
         id="theme-switch",
         label="🌙 Dark Mode",
@@ -28,10 +41,10 @@ app.layout = html.Div(
         id="upload-data",
         children=html.Div(["Drag and Drop or ", html.A("Select Up To 2 CSV File")
                            ]),
-        style={
-            "width": "50%", "height": "60px", "lineHeight": "60px",
-            "borderWidth": "1px", "borderStyle": "dashed",
-            "borderRadius": "5px", "textAlign": "center", "margin": "10px"
+        style={"width": "50%","height": "90px","lineHeight": "90px","borderWidth": "2px",
+                "borderStyle": "dashed","borderColor": "#2563EB","borderRadius": "16px","backgroundColor": "#FFFFFF",
+                "textAlign": "center","margin": "15px 0","fontSize": "18px","fontWeight": "600",
+                "boxShadow": "0 4px 12px rgba(37,99,235,0.08)"
         },
         multiple=True#here i changed the format to multiple= True because it also accepts the 
         #multiple uploads of the .csv files
@@ -53,12 +66,22 @@ app.layout = html.Div(
         id="filter-input",
         type="text",
         placeholder="Enter filter (e.g., Department=='HR')",
-        style={"width":"50%",
-               "marginTop":"10px"
+        style={
+        "width": "50%",
+        "marginTop": "10px",
+        "padding": "12px",
+        "borderRadius": "8px",
+        "border": "1px solid #ced4da",
+        "boxShadow": "0 2px 6px rgba(0,0,0,0.05)"
         }
     ),
-    html.Div(id="insights-panel",
-             style={"marginTop":"10px"}),
+    html.Div(
+            id="insights-panel",
+            style={
+                "marginTop": "20px",
+                "marginBottom": "20px"
+                }
+        ),
     html.Div(
         id="datatype-report",
         style={"marginTop":"10px"}
@@ -74,28 +97,33 @@ dbc.Card(
             }
         ),
         dbc.CardBody([
-            html.Label("Select File"),
+            html.Label(
+                "📂 Select Dataset",style={"fontWeight": "600","color": "#0F172A"}),
             dcc.Dropdown(
                 id="file-select",
                 className="dark-dropdown",
                 placeholder="Select a file to preview"
             ),
             html.Br(),
-            html.Label("X Axis"),
+            html.Label("📈 X Axis",
+                style={
+                    "fontWeight": "600",
+                    "color": "#0F172A"}),
             dcc.Dropdown(
                 id="x-axis-dropdown",
                 className="dark-dropdown",
                 placeholder="Select X-axis"
             ),
             html.Br(),
-            html.Label("Y Axis"),
+            html.Label("📉 Y Axis",
+                    style={"fontWeight": "600","color": "#0F172A"}),
             dcc.Dropdown(
                 id="y-axis-dropdown",
                 className="dark-dropdown",
                 placeholder="Select Y-axis"
             ),
             html.Br(),
-            html.Label("Chart Type"),
+            html.Label("📊 Chart Type",style={"fontWeight": "600","color": "#0F172A"}),
             dcc.Dropdown(
                 id="chart-type-dropdown",
                 className="dark-dropdown",
@@ -202,8 +230,11 @@ dbc.Card(
         }
     ),
     html.Div(
-    id="recommendation-panel",
-    style={"marginTop": "20px"}
+        id="recommendation-panel",
+        style={
+            "marginTop": "20px",
+            "marginBottom": "20px"
+        }
     ),
     html.H2(
     "📊 Data Analysis Workspace",
@@ -214,32 +245,69 @@ dbc.Card(
         }
     ),
 dcc.Tabs([
-    dcc.Tab(label="Visualization", children=[
+    dcc.Tab(label="📊 Visualization",value="tab-visualization", children=[
+        dbc.Card(
+    dbc.CardBody([
+        html.H5(
+            "📊 Visualization",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
+        ),
+
+        html.Hr(),
+
         dcc.Loading(
-            type="circle",#it shows the circle spinning when it is loading
+            type="circle",
             children=[
                 dcc.Graph(id="output-graph")
             ]
+        )
+    ]),
+    style={
+        "border": "1px solid #E2E8F0",
+        "borderRadius": "16px",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"
+    }
+    ),
+        dbc.Card(
+    dbc.CardBody([
+        html.H5(
+            "🔥 Correlation Heatmap",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
         ),
+
+        html.Hr(),
+
         dcc.Loading(
-            type="cube",#it also shows the spinning cube
+            type="cube",
             children=[
                 dcc.Graph(id="heatmap-graph")
-
             ]
-        ),
+        )
+    ]),
+    style={
+        "marginTop": "20px",
+        "border": "1px solid #E2E8F0",
+        "borderRadius": "16px",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"}),
+
     ]
     ),
-    dcc.Tab(label="Comparison", children=[
+    dcc.Tab(label="⚖️ Comparison",value="tab-comparison", children=[
         html.Div(id="comparison-output"),
         html.Div(id="common-columns-output")
     ]),
-    dcc.Tab(label="Merge", children=[
+    dcc.Tab(label="🔀Merge", value="tab-merge",children=[
         dcc.Dropdown(id="merge-column",
                      className="dark-dropdown"),
         html.Div(id="merge-output")
     ]),
-    dcc.Tab(label="Reports", children=[
+    dcc.Tab(label="📑Reports",value="tab-reports", children=[
     html.Div(id="quality-report"),
     html.Br(),
     html.Div(id="quality-score"),
@@ -442,47 +510,116 @@ def update_kpis(selected_file, stored_data):
         dbc.Col(
             dbc.Card(
                 dbc.CardBody([
-                    html.H6("Rows"),
-                    html.H3(len(df))
+                    html.Div("📊", style={"fontSize": "28px","marginBottom": "10px"}),
+                    html.H6("Rows",
+                        style={
+                                "color": "#64748B",
+                                "fontWeight": "600"}
+                            ),
+                    html.H2(len(df),
+                        style={
+                                "fontWeight": "700",
+                                "color": "#0F172A"
+                            }
+                        ),
+
                 ]),
-                color="primary",#Blue
-                inverse=True
+                style={
+                    "border":"1px solid #E2E8F0",
+                    "borderTop": "4px solid #2563EB",
+                    "borderRadius":"16px",
+                    "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+                }
             
             ), width=3
         ),
 
-        dbc.Col(
-            dbc.Card(
-                dbc.CardBody([
-                    html.H6("Columns"),
-                    html.H3(len(df.columns))
-                ]),
-                color="success",#Green
-                inverse=True
-            ), width=3
-        ),
+        dbc.Col(dbc.Card(dbc.CardBody([html.Div("📋",style={"fontSize": "28px","marginBottom": "10px"}),
+            html.H6("Columns",
+                    style={
+                        "color": "#64748B",
+                        "fontWeight": "600"
+                    }
+                ),
+            html.H2(
+                len(df.columns),
+                style={"fontWeight": "700","color":"#0F172A"}
+            ),
+        ]),
+        style={
+            "border":"1px solid #E2E8F0",
+            "borderTop": "4px solid #10B981",
+            "borderRadius":"16px",
+            "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+        }
+    ),
+    width=3),
 
         dbc.Col(
-            dbc.Card(
-                dbc.CardBody([
-                    html.H6("Missing %"),
-                    html.H3(f"{missing_pct}%")
-                ]),
-                color="warning",#means Yellow
-                inverse=True
-            ), width=3
-        ),
+    dbc.Card(
+        dbc.CardBody([
+            html.Div(
+                "⚠️",
+                style={
+                    "fontSize": "28px",
+                    "marginBottom": "10px"
+                }
+            ),
+            html.H6(
+                "Missing %",
+                style={
+                    "color": "#64748B",
+                    "fontWeight": "600"
+                }
+            ),
+            html.H2(
+                f"{missing_pct}%",
+                style={
+                    "fontWeight": "700","color": "#0F172A"
+                }
+            ),
+        ]),
+        style={
+            "border":"1px solid #E2E8F0",
+            "borderTop": "4px solid #F59E0B",
+            "borderRadius":"16px",
+            "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+        }
+    ),
+    width=3),
         dbc.Col(
-            dbc.Card(
-                dbc.CardBody([
-                    html.H6("Quality"),
-                    html.H3(f"{score}/100")
-                ]),
-                color="danger",#means Red
-                inverse=True
-            ), width=3
-        )
-    ])
+    dbc.Card(
+        dbc.CardBody([
+            html.Div(
+                "⭐",
+                style={
+                    "fontSize": "28px",
+                    "marginBottom": "10px"
+                }
+            ),
+            html.H6(
+                "Quality",
+                style={
+                    "color": "#64748B",
+                    "fontWeight": "600"
+                }
+            ),
+            html.H2(
+                f"{score}/100",
+                style={
+                    "fontWeight": "700","color": "#0F172A"
+                }
+            ),
+        ]),
+        style={
+            "border":"1px solid #E2E8F0",
+            "borderTop": "4px solid #8B5CF6",
+            "borderRadius":"16px",
+            "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+        }
+    ),
+    width=3)
+])
 #smart Recommendation 
 '''
 example ⇓
@@ -511,7 +648,7 @@ def recommendations(selected_file, stored_data):
     if missing > 0:
         recommendations.append(
             html.Li(
-                f"⚠ Dataset contains {missing} missing values."
+                f"⚠ Dataset contains {missing} missing values.",style={"marginBottom":"8px"}
             )
         )
     duplicates = df.duplicated().sum()
@@ -535,10 +672,21 @@ def recommendations(selected_file, stored_data):
             )
         )
     return dbc.Card(
-        dbc.CardBody([
-            html.H5("🤖 Smart Recommendations"),
-            html.Ul(recommendations)
-        ])
+    dbc.CardBody([
+        html.H5(
+            "🤖 Smart Recommendations",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
+        ),
+        html.Hr(),
+        html.Ul(recommendations)
+    ]),
+    style={
+        "border": "1px solid #E2E8F0",
+        "borderRadius": "16px",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"}
     )
 @app.callback(
     Output("insights-panel", "children"),
@@ -564,21 +712,37 @@ def dataset_insights(selected_file, stored_data):
         df.select_dtypes(exclude="number").columns
     )
     return dbc.Card(
-        dbc.CardBody([
-            html.H5("🔍 Dataset Insights"),
-            html.P(
-                f"Most Missing Values: {missing_col} ({missing_count})"
-            ),
-            html.P(
-                f"Numeric Columns: {numeric_cols}"
-            ),
-            html.P(
-                f"Categorical Columns: {categorical_cols}"
-            ),
-            html.P(
-                f"Total Rows: {len(df)}"
-            )
-        ])
+    dbc.CardBody([
+        html.H5(
+            "🔍 Dataset Insights",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
+        ),
+
+        html.Hr(),
+
+        html.P(
+            f"Most Missing Values: {missing_col} ({missing_count})"
+        ),
+
+        html.P(
+            f"Numeric Columns: {numeric_cols}"
+        ),
+
+        html.P(
+            f"Categorical Columns: {categorical_cols}"
+        ),
+
+        html.P(
+            f"Total Rows: {len(df)}"
+        )
+    ]),
+    style={
+        "border": "1px solid #E2E8F0",
+        "borderRadius": "16px",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"}
     )
 # Helper function to parse uploaded file
 @app.callback(
@@ -637,7 +801,6 @@ def strong_correlations(selected_file, stored_data):
 
     results = []
 
-    from itertools import combinations
 
     for col1, col2 in combinations(corr.columns, 2):
 
@@ -797,7 +960,9 @@ def outlier_report(selected_file, stored_data):
 
 #shows the "Top correlations" between numeric columns 
 def top_correlations(selected_file, stored_data):
-    dfs = parse_multiple(stored_data)
+    dfs = load_stored_data(stored_data)
+    if not dfs:
+        return ""
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
@@ -815,7 +980,7 @@ def top_correlations(selected_file, stored_data):
             color="warning"
         )
     pairs = []
-    from itertools import combinations
+
     pairs = []
     for col1, col2 in combinations(corr.columns, 2):
                 pairs.append(
@@ -1349,7 +1514,9 @@ def common_columns(n_clicks, contents):
 )
 #quality status (Excellent/warning/Danger)
 def dataset_score(selected_file, stored_data):
-    dfs = parse_multiple(stored_data)
+    dfs =load_stored_data(stored_data)
+    if not dfs:
+        return ""
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
@@ -1405,6 +1572,8 @@ def dataset_score(selected_file, stored_data):
 )
 def quality_report(selected_file, stored_data):
     dfs = parse_multiple(stored_data)
+    if not dfs:
+        return ""
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
@@ -1492,10 +1661,10 @@ def switch_theme(is_dark):
             "padding": "20px"
         }
     return {
-        "backgroundColor": "white",
-        "color": "black",
-        "minHeight": "100vh",
-        "padding": "20px"
+    "backgroundColor": "#f5f7fb",
+    "color": "black",
+    "minHeight": "100vh",
+    "padding": "20px"
     }
 @app.callback(
     Output("controls-card", "style"),
@@ -1515,7 +1684,9 @@ def update_controls_card(is_dark):
     return {
         "backgroundColor": "white",
         "color": "black",
-        "border": "1px solid #ddd",
+        "border": "1px solid #dee2e6",
+        "borderRadius": "12px",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.08)",
         "marginTop": "20px",
         "marginBottom": "20px"
     }
@@ -1549,8 +1720,8 @@ def update_header(is_dark):
     return {
         "fontWeight": "bold",
         "fontSize": "20px",
-        "backgroundColor": "#1f1f1f" if is_dark else "#f8f9fa",
-        "color": "white" if is_dark else "black"
+        "backgroundColor": "#1f1f1f" if is_dark else "#0d6efd",
+        "color": "white"
     }
 @app.callback(
     Output("filter-input", "style"),

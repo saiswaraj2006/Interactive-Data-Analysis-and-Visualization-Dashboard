@@ -1,0 +1,133 @@
+.dark-dropdown {
+    background-color: #333 !important;
+}
+
+.dark-dropdown .Select-control {
+    background-color: #333 !important;
+    border: 1px solid #555 !important;
+}
+
+.dark-dropdown .Select-placeholder {
+    color: white !important;
+}
+
+.dark-dropdown .Select-value-label {
+    color: white !important;
+}
+
+.dark-dropdown input {
+    color: white !important;
+}
+.dark-dropdown .Select-control,
+.dark-dropdown .Select-menu-outer,
+.dark-dropdown .select__control,
+.dark-dropdown .select__menu {
+    background-color: #333 !important;
+    color: white !important;
+    border-color: #555 !important;
+}
+
+.dark-dropdown .Select-value-label,
+.dark-dropdown .select__single-value {
+    color: white !important;
+}
+
+.dark-dropdown .Select-placeholder,
+.dark-dropdown .select__placeholder {
+    color: #cccccc !important;
+}
+
+.dark-dropdown input {
+    color: white !important;
+}
+
+.dark-dropdown .VirtualizedSelectOption,
+.dark-dropdown .select__option {
+    background-color: #333 !important;
+    color: white !important;
+}
+
+.dark-dropdown .VirtualizedSelectFocusedOption,
+.dark-dropdown .select__option--is-focused {
+    background-color: #555 !important;
+    color: white !important;
+}
+.dark-dropdown .Select-control {
+    background-color: white !important;
+}
+.card {
+    transition: all 0.3s ease;
+}
+
+.card:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 12px 25px rgba(0,0,0,0.12);
+}
+.btn {
+    transition: all 0.25s ease;
+    border-radius: 10px !important;
+    font-weight: 600;
+}
+
+.btn:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 8px 16px rgba(0,0,0,0.15);
+}
+.card {
+    transition: all 0.3s ease;
+}
+
+.card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 12px 24px rgba(0,0,0,0.12);
+}
+.card {
+    transition: all 0.3s ease;
+}
+
+.card:hover {
+    transform: translateY(-5px);
+    box-shadow: 0 15px 30px rgba(0,0,0,0.12);
+}
+.tab {
+    font-weight: 600;
+    border-radius: 10px 10px 0px 0px !important;
+    transition: all 0.3s ease;
+}
+
+.tab:hover {
+    background-color: #EFF6FF !important;
+}
+
+.tab--selected {
+    background-color: #2563EB !important;
+    color: white !important;
+}
+.card {
+    transition: all 0.3s ease;
+}
+
+.card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 15px 30px rgba(0,0,0,0.12);
+}
+.dark-dropdown .Select-control {
+    border-radius: 12px !important;
+    border: 1px solid #E2E8F0 !important;
+    box-shadow: none !important;
+}
+
+.dark-dropdown .Select-control:hover {
+    border-color: #2563EB !important;
+}
+.dark-dropdown .Select-control:focus-within {
+    box-shadow: 0 0 0 3px rgba(37,99,235,0.15) !important;
+}
+.card {
+    transition: all 0.3s ease;
+}
+
+.card:hover {
+    transform: translateY(-4px);
+    box-shadow: 0 15px 30px rgba(0,0,0,0.12);
+}
