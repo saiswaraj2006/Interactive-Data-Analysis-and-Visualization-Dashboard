@@ -32,16 +32,47 @@ app.layout = html.Div(
         "boxShadow": "0 12px 30px rgba(37,99,235,0.25)"
         }
     ),
-    dbc.Switch(
-        id="theme-switch",
-        label="🌙 Dark Mode",
-        value=False,
-    ),
+dbc.Card(
+    dbc.CardBody([
+        html.Div(
+            [
+                html.Span(
+                    "🌙 Dark Mode",
+                    style={
+                        "fontWeight": "600",
+                        "fontSize": "16px",
+                        "marginRight": "12px"
+                    }
+                ),
+
+                dbc.Switch(
+                    id="theme-switch",
+                    value=False
+                )
+            ],
+            style={
+                "display": "flex",
+                "alignItems": "center",
+                "gap": "10px"
+            }
+        )
+    ]),
+    style={
+        "display": "inline-block",
+        "marginTop": "15px",
+        "marginBottom": "20px",
+        "padding":"8px 15px",
+        "background": "rgba(255,255,255,0.95)",
+        "borderRadius": "18px",
+        "boxShadow": "0 6px 18px rgba(0,0,0,0.10)",
+        "border": "1px solid #E2E8F0"
+    }
+),
     dcc.Upload(
         id="upload-data",
         children=html.Div(["Drag and Drop or ", html.A("Select Up To 2 CSV File")
                            ]),
-        style={"width": "50%","height": "90px","lineHeight": "90px","borderWidth": "2px",
+        style={"width": "100%","maxWidth":"700px","height": "90px","lineHeight": "90px","borderWidth": "2px",
                 "borderStyle": "dashed","borderColor": "#2563EB","borderRadius": "16px","backgroundColor": "#FFFFFF",
                 "textAlign": "center","margin": "15px 0","fontSize": "18px","fontWeight": "600",
                 "boxShadow": "0 4px 12px rgba(37,99,235,0.08)"
@@ -149,7 +180,7 @@ dbc.Card(
 ),
     html.H3(
     "👀 Dataset Preview",
-    style={"marginTop": "20px"}
+    style={"fontWeight": "700","color":"#0F172A"}
     ),
     html.Div(id="preview-area"),
     
@@ -247,17 +278,15 @@ dbc.Card(
 dcc.Tabs([
     dcc.Tab(label="📊 Visualization",value="tab-visualization", children=[
         dbc.Card(
-    dbc.CardBody([
-        html.H5(
-            "📊 Visualization",
-            style={
+        dbc.CardBody([
+            html.H5(
+                "📊 Visualization",
+                style={
                 "fontWeight": "700",
                 "color": "#2563EB"
-            }
-        ),
-
+                }
+            ),
         html.Hr(),
-
         dcc.Loading(
             type="circle",
             children=[
@@ -272,42 +301,40 @@ dcc.Tabs([
     }
     ),
         dbc.Card(
-    dbc.CardBody([
-        html.H5(
-            "🔥 Correlation Heatmap",
-            style={
-                "fontWeight": "700",
-                "color": "#2563EB"
-            }
-        ),
-
+            dbc.CardBody([
+                html.H5(
+                    "🔥 Correlation Heatmap",
+                    style={
+                    "fontWeight": "700",
+                    "color": "#2563EB"
+                    }
+                ),
         html.Hr(),
-
         dcc.Loading(
             type="cube",
             children=[
                 dcc.Graph(id="heatmap-graph")
             ]
-        )
+        ),
     ]),
     style={
         "marginTop": "20px",
         "border": "1px solid #E2E8F0",
         "borderRadius": "16px",
-        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"}),
-
-    ]
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"}
     ),
+]
+),
     dcc.Tab(label="⚖️ Comparison",value="tab-comparison", children=[
         html.Div(id="comparison-output"),
         html.Div(id="common-columns-output")
     ]),
-    dcc.Tab(label="🔀Merge", value="tab-merge",children=[
+    dcc.Tab(label="🔀 Merge", value="tab-merge",children=[
         dcc.Dropdown(id="merge-column",
                      className="dark-dropdown"),
         html.Div(id="merge-output")
     ]),
-    dcc.Tab(label="📑Reports",value="tab-reports", children=[
+    dcc.Tab(label="📑 Reports",value="tab-reports", children=[
     html.Div(id="quality-report"),
     html.Br(),
     html.Div(id="quality-score"),
@@ -330,7 +357,8 @@ dcc.Tabs([
     html.Br(),
     html.Br(),
     html.Div(id="datatype-output")
-])
+    ]
+    ),
 ]),
     # Toast component (hidden by default)
     dbc.Toast(
@@ -413,15 +441,20 @@ dcc.Tabs([
             width=6
         )
     ]),
-
 dcc.Download(id="download-report"),
 dcc.Download(id="download-data"),
     html.Hr(),
 
-    html.Div(
-        [
-            html.H6("Created using Dash, Plotly, Pandas and Bootstrap"),#heading message 
-            html.P("Interactive Data Analytics Dashboard"),
+    html.Hr(),
+    dbc.Card(
+        dbc.CardBody([
+            html.H5(
+                "📊 Interactive Data Analytics Dashboard",
+                style={"fontWeight": "700",
+                        "color": "#2563EB"
+                }
+            ),
+            html.P("Built with Dash, Plotly, Pandas and Bootstrap."),
             html.P(["GitHub: ",
                 html.A("View Profile",
                         href="https://github.com/saiswaraj2006",#the github link
@@ -434,10 +467,12 @@ dcc.Download(id="download-data"),
                     target="_blank"
                 )
             ])
-        ],
+        ]),
         style={
-            "textAlign": "center",
-            "color": "gray"
+            "border":"1px solid #E2E8F0",
+            "borderRadius":"16px",
+            "boxShadow":"0 4px 12px rgba(0,0,0,0.06)",
+            "marginTop":"30px"
         }
     ),
     ]
@@ -789,19 +824,16 @@ def strong_correlations(selected_file, stored_data):
     df = dfs[idx]
 
     numeric_df = df.select_dtypes(include="number")
-
     # Limit columns for performance
     if len(numeric_df.columns) > 20:
         numeric_df = numeric_df.iloc[:, :20]
-
     corr = numeric_df.corr()
-
     if corr.empty:
-        return ""
-
+        return dbc.Alert(
+            "No numeric columns found.",
+            color="warning"
+        )
     results = []
-
-
     for col1, col2 in combinations(corr.columns, 2):
 
         value = abs(corr.loc[col1, col2])
@@ -810,21 +842,31 @@ def strong_correlations(selected_file, stored_data):
 
             results.append(
                 html.Li(
-                    f"{col1} ↔ {col2} = {value:.2f}"
+                    f"{col1} ↔ {col2} = {value:.2f}",style={"marginBottom":"6px"}
                 )
             )
-
     if not results:
         return dbc.Alert(
             "No strong correlations found.",
             color="info"
         )
-
     return dbc.Card(
-        dbc.CardBody([
-            html.H5("🔥 Strong Correlations"),
-            html.Ul(results)
-        ])
+    dbc.CardBody([
+        html.H5(
+            "🔥 Strong Correlations",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
+        ),
+        html.Hr(),
+        html.Ul(results)
+    ]),
+    style={
+        "border": "1px solid #E2E8F0",
+        "borderRadius": "16px",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"
+        }
     )
 @app.callback(
     Output("download-comparison", "data"),
@@ -937,20 +979,27 @@ def outlier_report(selected_file, stored_data):
                 (df[col] > upper)
             ]
         )
-
         report.append(
-            html.Li(
-                f"{col}: {count} outliers"
-            )
+        html.Li(f"📊 {col}: {count} outliers",style={"marginBottom":"6px"})
         )
-
     return dbc.Card(
-        dbc.CardBody([
-            html.H5("🚨 Outlier Report"),
-            html.Ul(report)
-        ])
+    dbc.CardBody([
+        html.H5(
+            "🚨 Outlier Report",
+            style={
+                "fontWeight":"700",
+                "color":"#2563EB"
+            }
+        ),
+        html.Hr(),
+        html.Ul(report)
+    ]),
+    style={
+        "border":"1px solid #E2E8F0",
+        "borderRadius":"16px",
+        "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+        }
     )
-
 @app.callback(
     Output("top-correlations", "children"),
     Input("file-select", "value"),
@@ -980,8 +1029,6 @@ def top_correlations(selected_file, stored_data):
             color="warning"
         )
     pairs = []
-
-    pairs = []
     for col1, col2 in combinations(corr.columns, 2):
                 pairs.append(
                     (
@@ -994,20 +1041,31 @@ def top_correlations(selected_file, stored_data):
         key=lambda x: x[2],
         reverse=True
     )
-
     top = [
         html.Li(
             f"{c1} ↔ {c2} : {val:.2f}"
         )
         for c1, c2, val in pairs[:3]
     ]
-
     return dbc.Card(
-        dbc.CardBody([
-            html.H5("📈 Top Correlations"),
-            html.Ul(top)
-        ])
+    dbc.CardBody([
+        html.H5(
+            "📈 Top Correlations",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
+        ),
+        html.Hr(),
+        html.Ul(top)
+    ]),
+    style={
+        "border": "1px solid #E2E8F0",
+        "borderRadius": "16px",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"
+        }
     )
+    
 @app.callback(
     Output("merge-output", "children"),
     Input("merge-btn", "n_clicks"),
@@ -1047,20 +1105,21 @@ def merge_files(n_clicks, contents, merge_col):
                     for c in merged.columns
                 ],
                 page_size=10,
-
+                style_table={
+                            "borderRadius":"12px",
+                            "overflow":"hidden"
+                },
                 style_header={
                     "backgroundColor": "#198754",
                     "color": "white",
                     "fontWeight": "bold",
                     "textAlign": "center"
                 },
-
                 style_cell={
                     "padding": "10px",
                     "textAlign": "left",
                     "border": "1px solid #dee2e6"
                 },
-
                 style_data_conditional=[
                     {
                         "if": {"row_index": "odd"},
@@ -1077,41 +1136,47 @@ def merge_files(n_clicks, contents, merge_col):
     prevent_initial_call=True
 )
 def dataset_overview(selected_file, contents):
-
     dfs = parse_multiple(contents)
-
     idx = selected_file if selected_file is not None else 0
-
     if idx >= len(dfs):
         idx = 0
-
     df = dfs[idx]
-
     memory_mb = (
         df.memory_usage(deep=True).sum()
         / 1024 / 1024
     )
-
     return dbc.Card(
-        dbc.CardBody([
-            html.H4("📊 Dataset Overview"),
+    dbc.CardBody([
+        html.H4(
+            "📊 Dataset Overview",
+            style={
+                "fontWeight":"700",
+                "color":"#2563EB"
+            }
+        ),
+        html.Hr(),
+        html.P(f"📄 Rows: {len(df)}"),
+        html.P(f"📋 Columns: {len(df.columns)}"),
+        html.P(f"⚠️ Missing Values: {df.isna().sum().sum()}"),
+        html.P(f"🔁 Duplicate Rows: {df.duplicated().sum()}"),
+        html.P(f"💾 Memory Usage: {memory_mb:.2f} MB"),
 
-            html.P(f"📄 Rows: {len(df)}"),
-            html.P(f"📋 Columns: {len(df.columns)}"),
-            html.P(f"⚠️ Missing Values: {df.isna().sum().sum()}"),
-            html.P(f"🔁 Duplicate Rows: {df.duplicated().sum()}"),
-            html.P(f"💾 Memory Usage: {memory_mb:.2f} MB"),
-            html.P(
-                    f"🔢 Numeric Columns: {len(df.select_dtypes(include='number').columns)}"
-                    ),
-            html.P(
-                    f"📝 Categorical Columns: {len(df.select_dtypes(exclude='number').columns)}"
-                    ),
-            html.Hr(),
-            html.P(
+        html.P(
+            f"🔢 Numeric Columns: {len(df.select_dtypes(include='number').columns)}"
+        ),
+        html.P(
+            f"📝 Categorical Columns: {len(df.select_dtypes(exclude='number').columns)}"
+        ),
+        html.Hr(),
+        html.P(
             f"🕒 Analysis Time: {pd.Timestamp.now().strftime('%Y-%m-%d %H:%M')}"
-            )
-        ])
+        )
+    ]),
+    style={
+        "border":"1px solid #E2E8F0",
+        "borderRadius":"16px",
+        "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+        }
     )
 #callback for table+graph
 @app.callback(
@@ -1238,7 +1303,10 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_v
 def show_file_cards(contents, filenames):
     print(filenames)
     if contents is None:
-        return []
+        return dbc.Alert(
+            "📂 Upload datasets to view file cards.",
+            color="info"
+        )
     if filenames is None:
         return []
     cols=[]  
@@ -1253,25 +1321,39 @@ def show_file_cards(contents, filenames):
     dfs = parse_multiple(contents)
     for i, name in enumerate(filenames[:2]):#for first 2 files
         card = dbc.Card(
-            dbc.CardBody([
-                html.H6(name, className="card-title"),
+    dbc.CardBody([
 
-                html.P(
-                    f"Rows: {len(dfs[i])}"
-                ),
-                html.P(
-                    f"Columns: {len(dfs[i].columns)}"
-                ),
+        html.H5(
+            f"📄 {name}",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
+        ),
 
-                dbc.Button(
-                    "Preview",
-                    id={"type":"preview-btn","index":i},
-                    color="primary",
-                    size="sm"
-                )
-            ]),
-            style={"marginBottom": "10px"}
+        html.Hr(),
+        html.P(f"📊 Rows: {len(dfs[i])}"),
+        html.P(
+            f"📋 Columns: {len(dfs[i].columns)}"
+        ),
+        dbc.Button(
+            "🔍 Preview",
+            id={
+                "type":"preview-btn",
+                "index":i
+            },
+            color="primary",
+            size="sm",
+            className="w-100"
         )
+    ]),
+    style={
+        "marginBottom":"10px",
+        "border":"1px solid #E2E8F0",
+        "borderRadius":"16px",
+        "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+        }
+    )
         cols.append(dbc.Col(card, width=6)) #each card takes half row
     return dbc.Row(cols)
 @app.callback(
@@ -1283,7 +1365,19 @@ def show_file_cards(contents, filenames):
 )
 def show_selected_preview(n_clicks, contents, filenames):
     if contents is None:
-        return []
+        return dbc.Card(
+            dbc.CardBody([
+                html.H4("📂 No Dataset Uploaded"),
+                html.P(
+                    "Upload a CSV file to preview your data."
+                )
+            ]),
+            style={
+                "border": "1px solid #E2E8F0",
+                "borderRadius": "16px",
+                "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"
+            }
+        )
     ctx = callback_context
     if not ctx.triggered:
         return []
@@ -1302,6 +1396,10 @@ def show_selected_preview(n_clicks, contents, filenames):
             for c in df.columns
         ],
         page_size=5,
+        style_table={
+                "borderRadius":"12px",
+                "overflow":"hidden"
+        },
         style_header={
         "backgroundColor": "#333",
         "color": "white",
@@ -1320,10 +1418,24 @@ def show_selected_preview(n_clicks, contents, filenames):
         ]
     )
     return dbc.Card(
-        dbc.CardBody([
-            html.H5(f"Preview of {filenames[idx]}"),
-            table
-        ])
+    dbc.CardBody([
+        html.H5(
+            f"📄 Preview of {filenames[idx]}",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
+        ),
+
+        html.Hr(),
+
+        table
+    ]),
+    style={
+        "border":"1px solid #E2E8F0",
+        "borderRadius":"16px",
+        "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+        }
     )
 @app.callback(
     Output("datatype-output", "children"),
@@ -1351,6 +1463,10 @@ def show_datatypes(n_clicks, contents, selected_file):
             for i in datatype_df.columns
         ],
         page_size=10,
+        style_table={
+                    "borderRadius":"12px",
+                    "overflow":"hidden"
+        },
         style_header={
             "backgroundColor": "#0d6efd",
             "color": "white",
@@ -1396,7 +1512,12 @@ def show_duplicates(n_clicks, contents, selected_file):
                     {"name": c, "id": c}
                     for c in duplicates.columns
                 ],
-                page_size=10
+                page_size=10,
+                style_table={
+                "borderRadius":"12px",
+                "overflow":"hidden"
+                }
+
             )
         ])
     )
@@ -1464,6 +1585,10 @@ def compare_files(n_clicks, contents, filenames):
         for i in comparison.columns
     ],
     page_size=10,
+    style_table={
+                "borderRadius":"12px",
+                "overflow":"hidden"
+    },
     style_header={
         "backgroundColor": "#0d6efd",
         "color": "white",
@@ -1579,13 +1704,25 @@ def quality_report(selected_file, stored_data):
         idx = 0
     df = dfs[idx]
     return dbc.Card(
-        dbc.CardBody([
-            html.H5("Data Quality Report"),
-            html.P(f"Missing Values: {df.isna().sum().sum()}"),
-            html.P(f"Duplicate Rows: {df.duplicated().sum()}"),
-            html.P(f"Columns: {len(df.columns)}"),
-            html.P(f"Rows: {len(df)}")
-        ])
+    dbc.CardBody([
+        html.H5(
+            "📋 Data Quality Report",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB"
+            }
+        ),
+        html.Hr(),
+        html.P(f"Missing Values: {df.isna().sum().sum()}"),
+        html.P(f"Duplicate Rows: {df.duplicated().sum()}"),
+        html.P(f"Columns: {len(df.columns)}"),
+        html.P(f"Rows: {len(df)}")
+    ]),
+    style={
+        "border":"1px solid #E2E8F0",
+        "borderRadius":"16px",
+        "boxShadow":"0 4px 12px rgba(0,0,0,0.06)"
+        }
     )
 @app.callback(
     Output("download-merged", "data"),
