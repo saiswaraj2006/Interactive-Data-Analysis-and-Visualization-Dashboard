@@ -58,7 +58,6 @@
 .card {
     transition: all 0.3s ease;
 }
-
 .card:hover {
     transform: translateY(-5px);
     box-shadow: 0 12px 25px rgba(0,0,0,0.12);
@@ -70,17 +69,10 @@
 }
 
 .btn:hover {
-    transform: translateY(-3px);
-    box-shadow: 0 8px 16px rgba(0,0,0,0.15);
-}
-.card {
-    transition: all 0.3s ease;
+    box-shadow: 0 10px 24px rgba(0,0,0,0.12);
+    filter: brightness(1.03);
 }
 
-.card:hover {
-    transform: translateY(-4px);
-    box-shadow: 0 12px 24px rgba(0,0,0,0.12);
-}
 .card {
     transition: all 0.3s ease;
 }
@@ -103,14 +95,7 @@
     background-color: #2563EB !important;
     color: white !important;
 }
-.card {
-    transition: all 0.3s ease;
-}
 
-.card:hover {
-    transform: translateY(-4px);
-    box-shadow: 0 15px 30px rgba(0,0,0,0.12);
-}
 .dark-dropdown .Select-control {
     border-radius: 12px !important;
     border: 1px solid #E2E8F0 !important;
@@ -123,11 +108,139 @@
 .dark-dropdown .Select-control:focus-within {
     box-shadow: 0 0 0 3px rgba(37,99,235,0.15) !important;
 }
-.card {
-    transition: all 0.3s ease;
-}
 
+.btn {
+    border-radius: 12px !important;
+    font-weight: 600;
+    transition: all 0.25s ease;
+}
+.btn:hover {
+    transform: translateY(-3px);
+    box-shadow: 0 8px 20px rgba(0,0,0,0.15);
+}
+html {
+    scroll-behavior: smooth;
+}
 .card:hover {
     transform: translateY(-4px);
     box-shadow: 0 15px 30px rgba(0,0,0,0.12);
+}
+/* Dark Mode Toggle Card */
+
+.theme-toggle {
+    display: inline-flex;
+    align-items: center;
+    gap: 12px;
+    padding: 12px 20px;
+    margin-top: 15px;
+    margin-bottom: 20px;
+
+    background: rgba(255,255,255,0.95);
+
+    border: 1px solid #E2E8F0;
+    border-radius: 16px;
+
+    box-shadow: 0 6px 18px rgba(0,0,0,0.10);
+
+    transition: all 0.3s ease;
+}
+
+/* Dark Mode Label */
+.theme-toggle span {
+    font-weight: 600;
+    font-size: 16px;
+    color: #1E293B;
+}
+/* Switch Animation */
+.form-switch .form-check-input {
+    width: 3.2rem;
+    height: 1.6rem;
+    cursor: pointer;
+    transition: all 0.35s ease;
+}
+.form-switch .form-check-input:checked {
+    background-color: #2563EB;
+    border-color: #2563EB;
+
+    box-shadow: 0 0 12px rgba(37,99,235,0.4);
+}
+.theme-toggle {
+    transition: all 0.3s ease;
+}
+
+.form-switch .form-check-input {
+    transition:
+        transform 0.25s ease,
+        box-shadow 0.25s ease;
+}
+/* Download Center */
+#report-options {
+    display: flex;
+    flex-direction: column;
+    gap: 18px;
+}
+
+#report-options .form-check {
+    display: flex;
+    align-items: center;
+
+    gap: 14px;
+
+    padding: 8px 12px;
+
+    margin-left: 24px;
+
+    border-radius: 12px;
+
+    transition: all 0.25s ease;
+
+    width: fit-content;
+}
+
+#report-options .form-check:hover {
+    background: transparent;
+    box-shadow: none;
+}
+
+#report-options .form-check:hover .form-check-label {
+    color: #2563EB;
+}
+
+#report-options .form-check-label {
+    font-size: 16px;
+    font-weight: 600;
+    letter-spacing: 0.2px;
+    transition: color 0.25s ease;
+}
+
+.form-switch .form-check-input:hover {
+    transform: scale(1.08);
+}
+.form-switch .form-check-input::before {
+    transition: transform 0.25s ease;
+}
+
+.form-switch .form-check-input:hover::before {
+    transform: scale(1.12);
+}
+.btn:hover {
+    box-shadow: 0 10px 24px rgba(0,0,0,0.12);
+
+    filter: brightness(1.03);
+}
+#report-options .form-check-label {
+    padding: 8px 12px;
+    border-radius: 10px;
+
+    transition: all 0.25s ease;
+}
+#report-options .form-check-label:hover {
+    background: rgba(37,99,235,0.06);
+
+    border-radius: 14px;
+
+    box-shadow: 0 2px 8px rgba(37,99,235,0.08);
+}
+#report-options .form-check-label {
+    padding: 6px 12px;
 }

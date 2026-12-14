@@ -57,6 +57,7 @@ dbc.Card(
             }
         )
     ]),
+    className="theme-toggle",
     style={
         "display": "inline-block",
         "marginTop": "15px",
@@ -397,26 +398,50 @@ dcc.Tabs([
         "borderColor": "#0d6efd"
         }
     ),
-    html.Br(),
-    dbc.Checklist(
-    id="report-options",
-    options=[
-        {
-            "label": " Dataset Overview",
-            "value": "overview"
-        },
-        {
-            "label": " Data Quality Report",
-            "value": "quality"
-        },
-        {
-            "label": " Original Dataset",
-            "value": "dataset"
-        }
-    ],
-    value=["overview", "quality"],
-    switch=True
-    ),
+html.Br(),
+
+dbc.Card(
+    dbc.CardBody([
+
+        html.H5(
+            "📑 Include in Report",
+            style={
+                "fontWeight": "700",
+                "color": "#2563EB",
+                "marginBottom": "15px"
+            }
+        ),
+        dbc.Checklist(
+            id="report-options",
+            options=[
+                {
+                    "label": " 📊 Dataset Overview",
+                    "value": "overview"
+                },
+                {
+                    "label": " 📈 Data Quality Report",
+                    "value": "quality"
+                },
+                {
+                    "label": " 💾 Original Dataset",
+                    "value": "dataset"
+                }
+            ],
+            value=["overview", "quality"],
+            switch=True
+        )
+
+    ]),
+    style={
+        "border": "1px solid #E2E8F0",
+        "borderRadius": "16px",
+        "padding": "10px",
+        "background": "white",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)",
+        "marginTop": "10px",
+        "marginBottom": "20px"
+    }
+),
     dbc.Row([
         dbc.Col(
             dbc.Button(
@@ -737,6 +762,12 @@ def dataset_insights(selected_file, stored_data):
     if idx >= len(dfs):
         idx = 0
     df = dfs[idx]
+    if df.empty:
+        return dbc.Alert(
+            "Dataset is empty.",
+            color="warning"
+        )
+
     missing_col = df.isnull().sum().idxmax()
     missing_count = df.isnull().sum().max()
 
@@ -824,27 +855,28 @@ def strong_correlations(selected_file, stored_data):
     df = dfs[idx]
 
     numeric_df = df.select_dtypes(include="number")
+
+    if numeric_df.shape[1] < 2:
+        return ""
+
     # Limit columns for performance
-    if len(numeric_df.columns) > 20:
-        numeric_df = numeric_df.iloc[:, :20]
+    if numeric_df.shape[1] > 15:
+        numeric_df = numeric_df.iloc[:, :15]
+
     corr = numeric_df.corr()
     if corr.empty:
         return dbc.Alert(
             "No numeric columns found.",
             color="warning"
         )
-    results = []
-    for col1, col2 in combinations(corr.columns, 2):
-
-        value = abs(corr.loc[col1, col2])
-
-        if value >= 0.7:
-
-            results.append(
-                html.Li(
-                    f"{col1} ↔ {col2} = {value:.2f}",style={"marginBottom":"6px"}
-                )
-            )
+    results = [
+    html.Li(
+        f"{col1} ↔ {col2} = {abs(corr.loc[col1, col2]):.2f}",
+        style={"marginBottom": "6px"}
+    )
+    for col1, col2 in combinations(corr.columns, 2)
+    if abs(corr.loc[col1, col2]) >= 0.75
+    ]
     if not results:
         return dbc.Alert(
             "No strong correlations found.",
@@ -860,6 +892,18 @@ def strong_correlations(selected_file, stored_data):
             }
         ),
         html.Hr(),
+
+        html.Small(
+            "Showing correlation analysis for first 15 numeric columns to improve performance.",
+            style={
+                "color": "gray",
+                "fontStyle": "italic"
+                }
+            ),
+
+        html.Br(),
+        html.Br(),
+
         html.Ul(results)
     ]),
     style={
@@ -1006,20 +1050,31 @@ def outlier_report(selected_file, stored_data):
     State("stored-data", "data"),
     prevent_initial_call=True
 )
-
-#shows the "Top correlations" between numeric columns 
 def top_correlations(selected_file, stored_data):
+
     dfs = load_stored_data(stored_data)
+
     if not dfs:
         return ""
+
     idx = selected_file if selected_file is not None else 0
+
     if idx >= len(dfs):
         idx = 0
+
     df = dfs[idx]
+
     numeric_df = df.select_dtypes(include="number")
 
-    if len(numeric_df.columns) > 20:
-        numeric_df = numeric_df.iloc[:, :20]
+    if numeric_df.shape[1] < 2:
+        return ""
+
+    limited = False
+
+    if numeric_df.shape[1] > 15:
+        numeric_df = numeric_df.iloc[:, :15]
+        limited = True
+
 
     corr = numeric_df.corr()
 
@@ -1028,19 +1083,17 @@ def top_correlations(selected_file, stored_data):
             "No numeric columns found",
             color="warning"
         )
-    pairs = []
-    for col1, col2 in combinations(corr.columns, 2):
-                pairs.append(
-                    (
-                        col1,
-                        col2,
-                        abs(corr.loc[col1, col2])
-                    )
-                )
+
+    pairs = [
+        (col1, col2, abs(corr.loc[col1, col2]))
+        for col1, col2 in combinations(corr.columns, 2)
+    ]
+
     pairs.sort(
         key=lambda x: x[2],
         reverse=True
     )
+
     top = [
         html.Li(
             f"{c1} ↔ {c2} : {val:.2f}"
@@ -1048,24 +1101,32 @@ def top_correlations(selected_file, stored_data):
         for c1, c2, val in pairs[:3]
     ]
     return dbc.Card(
-    dbc.CardBody([
-        html.H5(
-            "📈 Top Correlations",
+        dbc.CardBody([
+            html.H5(
+                "📈 Top Correlations",
+                style={
+                    "fontWeight": "700",
+                    "color": "#2563EB"
+                }
+            ),
+            html.Hr(),
+
+            html.Small(
+                "Showing correlation analysis for first 15 numeric columns to improve performance.",
             style={
-                "fontWeight": "700",
-                "color": "#2563EB"
-            }
-        ),
-        html.Hr(),
-        html.Ul(top)
-    ]),
-    style={
-        "border": "1px solid #E2E8F0",
-        "borderRadius": "16px",
-        "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"
+                    "color": "gray",
+                    "fontStyle": "italic",
+                    "display": "block" if limited else "none",
+                    "marginBottom": "10px"
+                }
+            ),
+        ]),
+        style={
+            "border": "1px solid #E2E8F0",
+            "borderRadius": "16px",
+            "boxShadow": "0 4px 12px rgba(0,0,0,0.06)"
         }
     )
-    
 @app.callback(
     Output("merge-output", "children"),
     Input("merge-btn", "n_clicks"),
