@@ -11,6 +11,12 @@ from itertools import combinations
 app = Dash(__name__, external_stylesheets=[dbc.themes.BOOTSTRAP])
 app.layout = html.Div(
     id="main-container",
+    style={
+        "backgroundColor": "#f5f7fb",
+        "color": "#0f172a",
+        "minHeight": "100vh",
+        "padding": "20px"
+    },
     children=[
         dbc.Card(dbc.CardBody([
                 html.H2("📊 Dataset Explorer Dashboard",
@@ -31,43 +37,6 @@ app.layout = html.Div(
         "border": "none",
         "boxShadow": "0 12px 30px rgba(37,99,235,0.25)"
         }
-    ),
-dbc.Card(
-    dbc.CardBody([
-        html.Div(
-            [
-                html.Span(
-                    "🌙 Dark Mode",
-                    style={
-                        "fontWeight": "600",
-                        "fontSize": "16px",
-                        "marginRight": "12px"
-                    }
-                ),
-
-                dbc.Switch(
-                    id="theme-switch",
-                    value=False
-                )
-            ],
-            style={
-                "display": "flex",
-                "alignItems": "center",
-                "gap": "10px"
-            }
-        )
-    ]),
-    className="theme-toggle",
-    style={
-        "display": "inline-block",
-        "marginTop": "15px",
-        "marginBottom": "20px",
-        "padding":"8px 15px",
-        "background": "rgba(255,255,255,0.95)",
-        "borderRadius": "18px",
-        "boxShadow": "0 6px 18px rgba(0,0,0,0.10)",
-        "border": "1px solid #E2E8F0"
-    }
 ),
     dcc.Upload(
         id="upload-data",
@@ -75,7 +44,8 @@ dbc.Card(
                            ]),
         style={"width": "100%","maxWidth":"700px","height": "90px","lineHeight": "90px","borderWidth": "2px",
                 "borderStyle": "dashed","borderColor": "#2563EB","borderRadius": "16px","backgroundColor": "#FFFFFF",
-                "textAlign": "center","margin": "15px 0","fontSize": "18px","fontWeight": "600",
+                "textAlign": "center","margin": "15px auto","fontSize": "18px","fontWeight": "600",
+                "cursor": "pointer",
                 "boxShadow": "0 4px 12px rgba(37,99,235,0.08)"
         },
         multiple=True#here i changed the format to multiple= True because it also accepts the 
@@ -100,8 +70,10 @@ dbc.Card(
         placeholder="Enter filter (e.g., Department=='HR')",
         style={
         "width": "50%",
+        "height": "48px",
+        "boxSizing": "border-box",
         "marginTop": "10px",
-        "padding": "12px",
+        "padding": "0 12px",
         "borderRadius": "8px",
         "border": "1px solid #ced4da",
         "boxShadow": "0 2px 6px rgba(0,0,0,0.05)"
@@ -125,7 +97,9 @@ dbc.Card(
             id="controls-header",
             style={
                 "fontWeight": "bold",
-                "fontSize": "20px"
+                "fontSize": "20px",
+                "backgroundColor": "#0d6efd",
+                "color": "white"
             }
         ),
         dbc.CardBody([
@@ -133,7 +107,7 @@ dbc.Card(
                 "📂 Select Dataset",style={"fontWeight": "600","color": "#0F172A"}),
             dcc.Dropdown(
                 id="file-select",
-                className="dark-dropdown",
+                className="dashboard-dropdown",
                 placeholder="Select a file to preview"
             ),
             html.Br(),
@@ -143,7 +117,7 @@ dbc.Card(
                     "color": "#0F172A"}),
             dcc.Dropdown(
                 id="x-axis-dropdown",
-                className="dark-dropdown",
+                className="dashboard-dropdown",
                 placeholder="Select X-axis"
             ),
             html.Br(),
@@ -151,14 +125,14 @@ dbc.Card(
                     style={"fontWeight": "600","color": "#0F172A"}),
             dcc.Dropdown(
                 id="y-axis-dropdown",
-                className="dark-dropdown",
+                className="dashboard-dropdown",
                 placeholder="Select Y-axis"
             ),
             html.Br(),
             html.Label("📊 Chart Type",style={"fontWeight": "600","color": "#0F172A"}),
             dcc.Dropdown(
                 id="chart-type-dropdown",
-                className="dark-dropdown",
+                className="dashboard-dropdown",
                 options=[
                     {"label": "Scatter Plot", "value": "scatter"},
                     {"label": "Box Plot", "value": "box"},
@@ -175,6 +149,11 @@ dbc.Card(
     ],
     id="controls-card",
     style={
+        "backgroundColor": "white",
+        "color": "black",
+        "border": "1px solid #dee2e6",
+        "borderRadius": "12px",
+        "boxShadow": "0 4px 12px rgba(0,0,0,0.08)",
         "marginTop": "20px",
         "marginBottom": "20px"
     }
@@ -199,6 +178,11 @@ dbc.Card(
                 options=[],
                 value=[],
                 inline=True,
+                labelStyle={
+                    "color": "black",
+                    "fontSize": "18px",
+                    "marginRight": "15px"
+                }
             )
         ],
         style={"marginTop": "10px"}
@@ -210,56 +194,79 @@ dbc.Card(
     ),
     html.Div(id="file-card"),
 
-    html.Button(
-    "Show Duplicate Rows",
-    id="duplicate-btn",
-    className="btn btn-danger",
-    style={"marginTop": "15px"}
+    html.Div(
+        className="dashboard-action-groups",
+        children=[
+            html.Div(
+                className="dashboard-action-group",
+                children=[
+                    html.H5("Data quality", className="dashboard-action-title"),
+                    html.Div(
+                        className="dashboard-action-buttons",
+                        children=[
+                            html.Button(
+                                "Show Duplicate Rows",
+                                id="duplicate-btn",
+                                className="dashboard-action-button dashboard-action-secondary"
+                            )
+                        ]
+                    )
+                ]
+            ),
+            html.Div(
+                className="dashboard-action-group",
+                children=[
+                    html.H5("Compare datasets", className="dashboard-action-title"),
+                    html.Div(
+                        className="dashboard-action-buttons",
+                        children=[
+                            html.Button(
+                                "Compare Files",
+                                id="compare-btn",
+                                className="dashboard-action-button dashboard-action-primary"
+                            ),
+                            html.Button(
+                                "Common Columns",
+                                id="common-btn",
+                                className="dashboard-action-button dashboard-action-secondary"
+                            ),
+                            html.Button(
+                                "Download Comparison Report",
+                                id="download-comparison-btn",
+                                className="dashboard-action-button dashboard-action-secondary"
+                            ),
+                            dcc.Download(id="download-comparison")
+                        ]
+                    )
+                ]
+            ),
+            html.Div(
+                className="dashboard-action-group",
+                children=[
+                    html.H5("Merge and export", className="dashboard-action-title"),
+                    html.Div(
+                        className="dashboard-action-buttons",
+                        children=[
+                            html.Button(
+                                "Merge Files",
+                                id="merge-btn",
+                                className="dashboard-action-button dashboard-action-primary"
+                            ),
+                            html.Button(
+                                "Download Merged CSV",
+                                id="download-merged-btn",
+                                className="dashboard-action-button dashboard-action-secondary"
+                            ),
+                            dcc.Download(id="download-merged")
+                        ]
+                    )
+                ]
+            )
+        ]
     ),
     html.Div(
     id="duplicate-output",
     style={"marginTop": "20px"}
-    ),
-    html.Button(
-    "Compare Files",
-    id="compare-btn",
-    className="btn btn-success",
-    style={"marginTop": "15px"}
-    ),
-    html.Button(
-    "Download Comparison Report",
-    id="download-comparison-btn",
-    className="btn btn-secondary",
-    style={
-        "marginTop": "15px",
-        "marginLeft": "10px"
-    }
-    ),
-    dcc.Download(id="download-comparison"),
-    html.Button(
-    "Common Columns",
-    id="common-btn",
-    className="btn btn-info",
-    style={
-        "marginTop": "15px",
-        "marginLeft": "10px"
-        }
-    ),
-    html.Button(
-            "Download Merged CSV",
-            id="download-merged-btn",
-            className="btn btn-dark"
-    ),
-    dcc.Download(id="download-merged"),
-
-    html.Button(
-        "Merge Files",
-        id="merge-btn",
-        className="btn btn-warning",
-        style={
-            "marginTop": "15px",
-            "marginLeft": "10px"
-        }
     ),
     html.Div(
         id="recommendation-panel",
@@ -332,7 +339,7 @@ dcc.Tabs([
     ]),
     dcc.Tab(label="🔀 Merge", value="tab-merge",children=[
         dcc.Dropdown(id="merge-column",
-                     className="dark-dropdown"),
+                     className="dashboard-dropdown"),
         html.Div(id="merge-output")
     ]),
     dcc.Tab(label="📑 Reports",value="tab-reports", children=[
@@ -432,6 +439,7 @@ dbc.Card(
         )
 
     ]),
+    className="download-options-card",
     style={
         "border": "1px solid #E2E8F0",
         "borderRadius": "16px",
@@ -524,16 +532,6 @@ def load_stored_data(stored_data):
         pd.read_json(data, orient="split")
         for data in stored_data
     ]
-@app.callback(
-    Output("column-select", "labelStyle"),
-    Input("theme-switch", "value")
-)
-def update_checklist_labels(is_dark):#this is used in the checklist Dark mode
-    return {
-        "color": "white" if is_dark else "black",
-        "fontSize": "18px",
-        "marginRight": "15px"
-    }
 @app.callback(
     Output("kpi-cards", "children"),
     Input("file-select", "value"),
@@ -980,7 +978,8 @@ def missing_values_chart(selected_file, stored_data):
             "x": "Columns",
             "y": "Missing Values"
         },
-        title="Missing Values by Column"
+        title="Missing Values by Column",
+        template="plotly_white"
     )
 
     return fig
@@ -1254,13 +1253,12 @@ def dataset_overview(selected_file, contents):
      Input("x-axis-dropdown", "value"),
      Input("y-axis-dropdown", "value"),
      Input("chart-type-dropdown", "value"),
-     Input("filter-input","value"),
-     Input("theme-switch","value")
+     Input("filter-input","value")
     ],
     State("upload-data","filename"),
     prevent_initial_call=True
 )
-def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_value, is_dark, filenames):
+def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_value, filenames):
     if contents is None:
         return [], [], [], {}, [], [], ""
     dfs = parse_multiple(contents)
@@ -1313,11 +1311,8 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_v
             fig = px.line(df, x=x_col, y=y_col)
         elif chart_type == "pie":
             fig = px.pie(df, names=x_col,title=f"Distribution of {x_col}")
-        # Apply dark/light theme to graph
         if fig:
-            fig.update_layout(
-                template="plotly_dark" if is_dark else "plotly_white"
-            )
+            fig.update_layout(template="plotly_white")
 # Summary stats
     cards = []
     for col in [x_col, y_col]:
@@ -1817,12 +1812,11 @@ def download_merged_file(n_clicks, contents, merge_col):
 @app.callback(
     Output("heatmap-graph", "figure"),
     Input("heatmap-btn", "n_clicks"),
-    Input("theme-switch", "value"),
     State("upload-data", "contents"),
     State("file-select", "value"),
     prevent_initial_call=True
 )
-def generate_heatmap(n_clicks, is_dark, contents, selected_file):
+def generate_heatmap(n_clicks, contents, selected_file):
     if contents is None:
         return {}
     dfs = parse_multiple(contents)
@@ -1835,114 +1829,18 @@ def generate_heatmap(n_clicks, is_dark, contents, selected_file):
     df = dfs[idx]
     corr = df.corr(numeric_only=True)
     if corr.empty:
-        return px.imshow([[0]], title="No Numeric Columns Found")
+        return px.imshow(
+            [[0]],
+            title="No Numeric Columns Found",
+            template="plotly_white"
+        )
     fig = px.imshow(
         corr,
         text_auto=True,
-        title="Correlation Heatmap"
-    )
-
-    fig.update_layout(
-        template="plotly_dark" if is_dark else "plotly_white"
+        title="Correlation Heatmap",
+        template="plotly_white"
     )
     return fig  
-@app.callback(
-    Output("main-container", "style"),
-    Input("theme-switch", "value")
-)
-def switch_theme(is_dark):
-    if is_dark:
-        return {
-            "backgroundColor": "#222",
-            "color": "white",
-            "minHeight": "100vh",
-            "padding": "20px"
-        }
-    return {
-    "backgroundColor": "#f5f7fb",
-    "color": "black",
-    "minHeight": "100vh",
-    "padding": "20px"
-    }
-@app.callback(
-    Output("controls-card", "style"),
-    Input("theme-switch", "value")
-)
-def update_controls_card(is_dark):
-
-    if is_dark:
-        return {
-            "backgroundColor": "#2b2b2b",
-            "color": "white",
-            "border": "1px solid #444",
-            "marginTop": "20px",
-            "marginBottom": "20px"
-        }
-
-    return {
-        "backgroundColor": "white",
-        "color": "black",
-        "border": "1px solid #dee2e6",
-        "borderRadius": "12px",
-        "boxShadow": "0 4px 12px rgba(0,0,0,0.08)",
-        "marginTop": "20px",
-        "marginBottom": "20px"
-    }
-#for dropdown dark mode
-@app.callback(
-    [Output("file-select", "style"),
-     Output("x-axis-dropdown", "style"),
-     Output("y-axis-dropdown", "style"),
-     Output("chart-type-dropdown", "style")],
-    Input("theme-switch", "value")
-)
-def update_dropdown_theme(is_dark):
-
-    if is_dark:
-        style = {
-            "backgroundColor": "#333",
-            "color": "white"
-        }
-    else:
-        style = {
-            "backgroundColor": "white",
-            "color": "black"
-        }
-    return style, style, style, style
-@app.callback(
-    Output("controls-header", "style"),
-    Input("theme-switch", "value")
-)
-def update_header(is_dark):
-
-    return {
-        "fontWeight": "bold",
-        "fontSize": "20px",
-        "backgroundColor": "#1f1f1f" if is_dark else "#0d6efd",
-        "color": "white"
-    }
-@app.callback(
-    Output("filter-input", "style"),
-    Input("theme-switch", "value")
-)
-def update_filter_theme(is_dark):
-
-    if is_dark:
-        return {
-            "width": "50%",
-            "marginTop": "10px",
-            "backgroundColor": "#333",
-            "color": "white",
-            "border": "1px solid #666"
-        }
-
-    return {
-        "width": "50%",
-        "marginTop": "10px",
-        "backgroundColor": "white",
-        "color": "black",
-        "border": "1px solid #ccc"
-    }
 @app.callback(
     Output("stored-data", "data"),
     Input("upload-data", "contents")
@@ -2039,7 +1937,7 @@ def download_analysis_report(
         )
         report.append("")
 
-    if report_type == "full":
+    if report_type == "full" or "dataset" in report_options:
         report.append("")
         report.append("ORIGINAL DATASET")
         report.append("")

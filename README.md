@@ -15,8 +15,11 @@ web interface.
 ### 📂 Dataset Management
 
 • Upload up to 2 datasets simultaneously
-• Dataset preview functionality
+
+• Dataset preview 
+
 • Dataset overview and summary statistics
+
 • Support for CSV and Excel files
 
 **📊 Interactive Visualizations**
@@ -41,9 +44,13 @@ web interface.
  **🔍 Advanced Analytics**
 
 • Smart Recommendations
+
 • Dataset Insights
+
 • Strong Correlation Detection
+
 • Top Correlation Analysis
+
 • Outlier Detection
 
 **🔗 Dataset Operations**
@@ -62,7 +69,6 @@ web interface.
 
 **🎨 User Experience**
 
-• Dark Mode
 • Interactive Tables
 • Loading Animations
 • Toast Notifications
@@ -76,7 +82,9 @@ web interface.
 ### Frontend
 
 ⁘ Dash
+
 ⁘ Dash Bootstrap Components
+
 ⁘ Plotly
 
 ### Backend
@@ -94,6 +102,7 @@ web interface.
 ### File Handling
 
 ⁘ CSV Processing
+
 ⁘ OpenPyXL
 
 ---
@@ -160,8 +169,6 @@ http://127.0.0.1:8050
 ✅ Smart recommendations
 
 ✅ Downloadable reports
-
-✅ Dark mode support
 
 ---
 
