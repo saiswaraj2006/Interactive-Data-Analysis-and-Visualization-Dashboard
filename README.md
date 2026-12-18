@@ -8,6 +8,8 @@ web interface.
 
 ## 📸 Dashboard Preview
 
+![Dashboard Preview](image.png)
+
 ---
 
 ## ✨ Features
@@ -112,15 +114,14 @@ web interface.
 Interactive-Data-Analysis-and-Visualization-Dashboard
 │
 ├── assets/
-│   └── style.css
+│   └── custom.css
 │
 ├── app.py
+├── Procfile
+├── .gitignore
 ├── requirements.txt
 ├── README.md
-│
-├── image-1.png
-├── image-2.png
-└── image-3.png
+└── image.png
 
 ---
 
@@ -138,9 +139,15 @@ cd Interactive-Data-Analysis-and-Visualization-Dashboard
 
 pip install -r requirements.txt
 
-### Run Application
+### Run Application (Local)
 
 python app.py
+
+*(Set `DASH_DEBUG=true` for hot reload during development; defaults to `false` for safety.)*
+
+### Run Application (Production / Gunicorn)
+
+gunicorn app:server --bind 0.0.0.0:$PORT --workers 2 --timeout 120
 
 ### Open:
 
@@ -206,6 +213,7 @@ UI/UX Design
 https://github.com/saiswaraj2006
 
 ##### 🔗 LinkedIn:
+https://www.linkedin.com/in/sai-swaraj-7557ab3ba
 
 ---
 
