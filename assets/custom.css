@@ -1277,6 +1277,87 @@ body {
     }
 }
 
+/* Reports & Insights balanced, zero-gap CSS Grid */
+.sa-reports-grid {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    gap: 16px;
+    align-items: stretch;
+}
+
+.sa-report-slot {
+    display: flex;
+    flex-direction: column;
+    min-width: 0;
+}
+
+.sa-report-slot:empty {
+    display: none;
+}
+
+.sa-report-slot > .card,
+.sa-report-slot > .alert {
+    flex: 1 1 auto;
+    height: 100%;
+    margin-bottom: 0 !important;
+}
+
+.sa-report-span-2 {
+    grid-column: 1 / -1;
+}
+
+/* Keep single orphan card nicely full-width when its pair is absent */
+.sa-report-slot > .alert {
+    display: flex;
+    align-items: center;
+}
+
+@media (max-width: 992px) {
+    .sa-reports-grid {
+        grid-template-columns: 1fr;
+    }
+
+    .sa-report-span-2 {
+        grid-column: auto;
+    }
+}
+
+/* Clean light Plotly modebar (replaces dark floating bar) */
+.js-plotly-plot .plotly .modebar {
+    top: 4px !important;
+    right: 6px !important;
+    opacity: 0.72;
+    transition: opacity 0.18s ease;
+}
+
+.sa-chart-card:hover .js-plotly-plot .plotly .modebar {
+    opacity: 1;
+}
+
+.js-plotly-plot .plotly .modebar-group {
+    background: rgba(255, 255, 255, 0.92) !important;
+    border: 1px solid var(--sa-border) !important;
+    border-radius: 8px !important;
+    padding: 2px 4px !important;
+    box-shadow: var(--sa-shadow-sm);
+    backdrop-filter: blur(6px);
+}
+
+.js-plotly-plot .plotly .modebar-btn {
+    border-radius: 5px;
+    padding: 3px !important;
+}
+
+.js-plotly-plot .plotly .modebar-btn path {
+    fill: var(--sa-ink-muted) !important;
+    transition: fill 0.15s ease;
+}
+
+.js-plotly-plot .plotly .modebar-btn:hover path,
+.js-plotly-plot .plotly .modebar-btn.active path {
+    fill: var(--sa-primary) !important;
+}
+
 @media (prefers-reduced-motion: reduce) {
     *,
     *::before,

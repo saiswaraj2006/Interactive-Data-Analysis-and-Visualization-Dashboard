@@ -5,8 +5,11 @@ import io
 import os
 import logging
 import base64#base64 string
+import hashlib
+import threading
 import json
 import re
+from collections import OrderedDict
 from datetime import datetime
 import dash_bootstrap_components as dbc
 from dash import dash_table
@@ -66,7 +69,49 @@ TABLE_STYLE_DATA_CONDITIONAL = [
     {"if": {"state": "active"}, "backgroundColor": "#eff6ff", "border": "1px solid #bfdbfe"},
 ]
 
-GRAPH_CONFIG = {"displayModeBar": True, "displaylogo": False, "responsive": True}
+GRAPH_CONFIG = {
+    "displayModeBar": True,
+    "displaylogo": False,
+    "responsive": True,
+    "scrollZoom": True,
+    "modeBarButtonsToRemove": ["lasso2d", "select2d"],
+}
+
+# Thread-safe O(1) LRU cache for parsed uploads & stored JSON to avoid re-parsing on every callback
+_CACHE_LOCK = threading.Lock()
+_DF_CACHE = OrderedDict()
+_JSON_CACHE = OrderedDict()
+_MAX_CACHE_ENTRIES = 12
+_WEBGL_THRESHOLD = 2000
+_MAX_SCATTER_POINTS = 50000
+_MAX_HEATMAP_COLS = 20
+
+
+def _cache_get(cache, key):
+    with _CACHE_LOCK:
+        value = cache.get(key)
+        if value is not None:
+            cache.move_to_end(key)
+        return value
+
+
+def _cache_set(cache, key, value):
+    with _CACHE_LOCK:
+        cache[key] = value
+        cache.move_to_end(key)
+        while len(cache) > _MAX_CACHE_ENTRIES:
+            cache.popitem(last=False)
+
+
+def _hash_contents(items):
+    h = hashlib.sha256()
+    for item in items:
+        s = item if isinstance(item, str) else str(item)
+        h.update(str(len(s)).encode("ascii"))
+        h.update(b":")
+        h.update(s.encode("utf-8", errors="ignore"))
+        h.update(b"|")
+    return h.hexdigest()
 
 # Colorblind-safe qualitative palette (Okabe-Ito inspired) & semantic hues
 OKABE_ITO = [
@@ -668,7 +713,7 @@ app.layout = html.Div(
                                                                                     children=[
                                                                                         dcc.Graph(
                                                                                             id="heatmap-graph",
-                                                                                            figure=make_empty_figure("Click 'Generate Correlation Heatmap' after uploading data"),
+                                                                                            figure=make_empty_figure("Upload a dataset with 2+ numeric columns to view correlations"),
                                                                                             config=GRAPH_CONFIG,
                                                                                         )
                                                                                     ],
@@ -734,38 +779,36 @@ app.layout = html.Div(
                                                 html.Div(
                                                     className="sa-tab-content",
                                                     children=[
-                                                        dbc.Row(
-                                                            className="g-4",
+                                                        html.Div(
+                                                            className="sa-reports-grid",
                                                             children=[
-                                                                dbc.Col(html.Div(id="insights-panel"), xs=12, lg=6),
-                                                                dbc.Col(html.Div(id="recommendation-panel"), xs=12, lg=6),
-                                                                dbc.Col(html.Div(id="quality-score"), xs=12, lg=6),
-                                                                dbc.Col(html.Div(id="quality-report"), xs=12, lg=6),
-                                                                dbc.Col(
-                                                                    dbc.Card(
-                                                                        className="sa-surface sa-chart-card",
-                                                                        children=[
-                                                                            dbc.CardHeader(
-                                                                                className="sa-card-header-compact",
-                                                                                children=[
-                                                                                    html.H5("Missing Values by Column", className="sa-card-title"),
-                                                                                ],
-                                                                            ),
-                                                                            dbc.CardBody(
-                                                                                dcc.Graph(
-                                                                                    id="missing-chart",
-                                                                                    figure=make_empty_figure("Upload a dataset to view missing values by column"),
-                                                                                    config=GRAPH_CONFIG,
-                                                                                )
-                                                                            ),
-                                                                        ],
-                                                                    ),
-                                                                    xs=12,
+                                                                html.Div(id="overview-report", className="sa-report-slot"),
+                                                                html.Div(id="quality-score", className="sa-report-slot"),
+                                                                html.Div(id="insights-panel", className="sa-report-slot"),
+                                                                html.Div(id="recommendation-panel", className="sa-report-slot"),
+                                                                html.Div(id="quality-report", className="sa-report-slot"),
+                                                                html.Div(id="outlier-report", className="sa-report-slot"),
+                                                                dbc.Card(
+                                                                    className="sa-surface sa-chart-card sa-report-span-2",
+                                                                    children=[
+                                                                        dbc.CardHeader(
+                                                                            className="sa-card-header-compact",
+                                                                            children=[
+                                                                                html.H5("Missing Values by Column", className="sa-card-title"),
+                                                                                html.Span("Completeness breakdown", className="sa-helper-text"),
+                                                                            ],
+                                                                        ),
+                                                                        dbc.CardBody(
+                                                                            dcc.Graph(
+                                                                                id="missing-chart",
+                                                                                figure=make_empty_figure("Upload a dataset to view missing values by column"),
+                                                                                config=GRAPH_CONFIG,
+                                                                            )
+                                                                        ),
+                                                                    ],
                                                                 ),
-                                                                dbc.Col(html.Div(id="strong-correlations"), xs=12, lg=6),
-                                                                dbc.Col(html.Div(id="top-correlations"), xs=12, lg=6),
-                                                                dbc.Col(html.Div(id="outlier-report"), xs=12, lg=6),
-                                                                dbc.Col(html.Div(id="overview-report"), xs=12, lg=6),
+                                                                html.Div(id="strong-correlations", className="sa-report-slot"),
+                                                                html.Div(id="top-correlations", className="sa-report-slot"),
                                                             ],
                                                         ),
                                                         html.Div(
@@ -913,8 +956,14 @@ app.layout = html.Div(
 def parse_multiple(contents_list):
     if not contents_list:
         return []
+    sliced = contents_list[:2]
+    cache_key = _hash_contents(sliced)
+    cached = _cache_get(_DF_CACHE, cache_key)
+    if cached is not None:
+        return cached
+
     dfs = []
-    for content in contents_list[:2]:
+    for content in sliced:
         if not isinstance(content, str) or "," not in content:
             dfs.append(pd.DataFrame())
             continue
@@ -927,7 +976,7 @@ def parse_multiple(contents_list):
         df = None
         for encoding in ("utf-8-sig", "latin-1"):
             try:
-                df = pd.read_csv(io.StringIO(decoded.decode(encoding)))
+                df = pd.read_csv(io.StringIO(decoded.decode(encoding)), low_memory=False)
                 break
             except Exception:
                 continue
@@ -937,15 +986,25 @@ def parse_multiple(contents_list):
             except Exception:
                 df = pd.DataFrame()
         dfs.append(df)
-    return dfs
-def load_stored_data(stored_data):
 
+    _cache_set(_DF_CACHE, cache_key, dfs)
+    return dfs
+
+
+def load_stored_data(stored_data):
     if not stored_data:
         return []
-    return [
+    cache_key = _hash_contents(stored_data)
+    cached = _cache_get(_JSON_CACHE, cache_key)
+    if cached is not None:
+        return cached
+
+    dfs = [
         pd.read_json(io.StringIO(data), orient="split")
         for data in stored_data
     ]
+    _cache_set(_JSON_CACHE, cache_key, dfs)
+    return dfs
 
 
 def apply_structured_filter(df, col, op, raw_value):
@@ -1769,11 +1828,11 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
             fig = apply_tufte_style(
                 fig,
                 title=f"Distribution of {valid_x}",
-                subtitle="Frequency histogram with white bin separators (baseline starts at 0)",
+                subtitle="Frequency histogram with white bin separators · scroll to zoom",
                 zero_y=True,
             )
             fig.update_yaxes(title_text="Count")
-            fig.update_layout(bargap=0.04)
+            fig.update_layout(bargap=0.04, hovermode="x unified")
         else:
             # Donut chart with top-7 rollup + "Other" and direct labeling (Okabe-Ito palette)
             counts = df[valid_x].astype(str).value_counts()
@@ -1788,7 +1847,7 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
                 pie_sub = f"Top {max_slices} categories shown; {len(counts) - max_slices} grouped into Other"
             else:
                 pie_df = pd.DataFrame({valid_x: counts.index, "Count": counts.values})
-                pie_sub = f"{len(counts)} categories · direct labels reduce legend clutter"
+                pie_sub = f"{len(counts)} categories · hover slices for exact counts"
             fig = px.pie(
                 pie_df,
                 names=valid_x,
@@ -1801,6 +1860,7 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
                 textinfo="label+percent",
                 textfont={"size": 11.5, "color": "#334155"},
                 marker={"line": {"color": "#ffffff", "width": 2}},
+                pull=[0.025 if i == 0 else 0 for i in range(len(pie_df))],
                 sort=False,
                 hovertemplate="<b>%{label}</b><br>Count: %{value:,} (%{percent})<extra></extra>",
             )
@@ -1822,49 +1882,78 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
             pd.api.types.is_numeric_dtype(df[valid_x])
             and pd.api.types.is_numeric_dtype(df[valid_y])
         ):
-            fig = px.scatter(df, x=valid_x, y=valid_y, color_discrete_sequence=["#0f766e"])
+            plot_df = df[[valid_x, valid_y]] if valid_x != valid_y else pd.DataFrame({valid_x: df[valid_x], "_y": df[valid_y]})
+            y_key = valid_y if valid_x != valid_y else "_y"
+            total_pts = len(plot_df)
+            sampled = False
+            if total_pts > _MAX_SCATTER_POINTS:
+                plot_df = plot_df.sample(n=_MAX_SCATTER_POINTS, random_state=42)
+                sampled = True
+            use_webgl = len(plot_df) > _WEBGL_THRESHOLD
+            fig = px.scatter(
+                plot_df,
+                x=valid_x,
+                y=y_key,
+                labels={"_y": valid_y} if y_key == "_y" else None,
+                color_discrete_sequence=["#0f766e"],
+                render_mode="webgl" if use_webgl else "svg",
+            )
             fig.update_traces(
                 marker={
-                    "size": 7,
-                    "opacity": 0.68,
-                    "line": {"width": 0.6, "color": "#ffffff"},
+                    "size": 5 if use_webgl else 7,
+                    "opacity": 0.55 if use_webgl else 0.68,
+                    "line": {"width": 0 if use_webgl else 0.6, "color": "#ffffff"},
                 },
                 hovertemplate=f"<b>{valid_x}</b>: %{{x}}<br><b>{valid_y}</b>: %{{y}}<extra></extra>",
+            )
+            sub = (
+                f"Sampled {_MAX_SCATTER_POINTS:,} of {total_pts:,} rows (WebGL accelerated)"
+                if sampled
+                else f"{total_pts:,} observations · {'WebGL accelerated · ' if use_webgl else ''}scroll to zoom, drag to box-zoom"
             )
             fig = apply_tufte_style(
                 fig,
                 title=f"{valid_y} vs. {valid_x}",
-                subtitle=f"{len(df):,} observations · semi-transparent points show density",
+                subtitle=sub,
                 show_xgrid=True,
                 show_ygrid=True,
             )
+            fig.update_layout(hovermode="closest")
         else:
             chart_hint = "Scatter plot requires numeric X and Y columns"
     elif chart_type == "box":
-        use_color = df[valid_x].nunique(dropna=True) <= 8 and not pd.api.types.is_numeric_dtype(df[valid_x])
+        x_is_num = pd.api.types.is_numeric_dtype(df[valid_x])
+        y_is_num = pd.api.types.is_numeric_dtype(df[valid_y])
+        is_horizontal = x_is_num and not y_is_num
+        cat_col = valid_y if is_horizontal else (valid_x if (y_is_num and not x_is_num) else None)
+        use_color = bool(cat_col and df[cat_col].nunique(dropna=True) <= 8)
         fig = px.box(
             df,
             x=valid_x,
             y=valid_y,
-            color=valid_x if use_color else None,
+            color=cat_col if use_color else None,
+            orientation="h" if is_horizontal else "v",
             color_discrete_sequence=OKABE_ITO if use_color else ["#5b5f97"],
+            points="outliers",
         )
         fig.update_traces(
-            line={"width": 1.4},
-            marker={"size": 4, "opacity": 0.6},
+            line={"width": 1.5},
+            marker={"size": 4, "opacity": 0.65},
             boxmean=False,
         )
         fig = apply_tufte_style(
             fig,
-            title=f"Spread of {valid_y} by {valid_x}",
-            subtitle="Median line, interquartile box (25th–75th), and outlier points",
-            show_xgrid=False,
-            show_ygrid=True,
+            title=f"Distribution of {valid_x} by {valid_y}" if is_horizontal else f"Distribution of {valid_y} by {valid_x}",
+            subtitle="Hover a box for unified quartiles & min/max · outlier dots shown",
+            show_xgrid=is_horizontal,
+            show_ygrid=not is_horizontal,
             show_legend=False,
+            margin={"l": 72 if is_horizontal else 48, "r": 24, "t": 62, "b": 46},
         )
+        # Collapse overlapping diagonal box callouts into one crisp unified tooltip
+        fig.update_layout(hovermode="y unified" if is_horizontal else "x unified")
     elif chart_type == "bar":
         if pd.api.types.is_numeric_dtype(df[valid_y]) and valid_x != valid_y:
-            # Aggregate cleanly & sort descending so visual ranking is instant (Few / Tufte)
             agg_df = (
                 df.groupby(valid_x, dropna=False)[valid_y]
                 .sum()
@@ -1876,7 +1965,6 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
             if len(agg_df) > 15:
                 agg_df = agg_df.iloc[:15]
                 bar_sub = f"Top 15 categories by sum of {valid_y} · leading category highlighted"
-            # Pre-attentive emphasis: accent on leader, muted slate on remaining bars
             bar_colors = ["#0f766e" if i == 0 else VIZ_MUTED for i in range(len(agg_df))]
             fig = px.bar(
                 agg_df,
@@ -1899,6 +1987,7 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
                 zero_y=True,
                 margin={"l": 48, "r": 24, "t": 68, "b": 48},
             )
+            fig.update_layout(hovermode="x unified")
         else:
             counts = df[valid_x].astype(str).value_counts().reset_index()
             counts.columns = [valid_x, "Count"]
@@ -1919,26 +2008,48 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
                 subtitle="Sorted frequency · leading category highlighted (baseline at 0)",
                 zero_y=True,
             )
+            fig.update_layout(hovermode="x unified")
     elif chart_type == "line":
         if valid_x == valid_y:
             line_df = pd.DataFrame({valid_x: df[valid_x], "_y": df[valid_y]}).dropna().sort_values(valid_x)
-            fig = px.line(line_df, x=valid_x, y="_y", labels={"_y": valid_y}, color_discrete_sequence=["#1e3a5f"])
+            y_key = "_y"
         else:
             line_df = df[[valid_x, valid_y]].dropna().sort_values(valid_x)
-            fig = px.line(line_df, x=valid_x, y=valid_y, color_discrete_sequence=["#1e3a5f"])
+            y_key = valid_y
+        use_webgl = len(line_df) > _WEBGL_THRESHOLD
+        if len(line_df) > _MAX_SCATTER_POINTS:
+            step = max(1, len(line_df) // _MAX_SCATTER_POINTS)
+            line_df = line_df.iloc[::step]
+        fig = px.line(
+            line_df,
+            x=valid_x,
+            y=y_key,
+            labels={"_y": valid_y} if y_key == "_y" else None,
+            color_discrete_sequence=["#1e3a5f"],
+            render_mode="webgl" if use_webgl else "svg",
+        )
         fig.update_traces(
-            line={"width": 2.2, "shape": "linear"},
+            line={"width": 2.1, "shape": "linear"},
             hovertemplate=f"<b>{valid_x}</b>: %{{x}}<br><b>{valid_y}</b>: %{{y:,.2f}}<extra></extra>",
         )
         fig = apply_tufte_style(
             fig,
             title=f"{valid_y} over {valid_x}",
-            subtitle=f"Ordered by {valid_x} · clean trend line without decorative markers",
+            subtitle=f"Ordered by {valid_x} · {'WebGL accelerated · ' if use_webgl else ''}hover to inspect, drag to zoom",
             show_xgrid=False,
             show_ygrid=True,
         )
+        fig.update_layout(hovermode="x unified")
+        if len(line_df) >= 20 and (pd.api.types.is_numeric_dtype(line_df[valid_x]) or pd.api.types.is_datetime64_any_dtype(line_df[valid_x])):
+            fig.update_xaxes(rangeslider={"visible": True, "thickness": 0.06, "bgcolor": "#f1f5f9"})
 
-    if not fig:
+    if fig:
+        fig.update_layout(
+            uirevision=f"{idx}-{valid_x}-{valid_y}-{chart_type}",
+            dragmode="zoom",
+            hoverdistance=20,
+        )
+    else:
         fig = make_empty_figure(chart_hint or "Choose axes and a chart type to generate a chart")
     # Summary stats
     cards = []
@@ -2422,14 +2533,14 @@ def download_merged_file(n_clicks, contents, merge_col):
     ), True
 @app.callback(
     Output("heatmap-graph", "figure"),
-    Input("heatmap-btn", "n_clicks"),
-    State("upload-data", "contents"),
-    State("file-select", "value"),
+    [Input("heatmap-btn", "n_clicks"),
+     Input("upload-data", "contents"),
+     Input("file-select", "value")],
     prevent_initial_call=True
 )
 def generate_heatmap(n_clicks, contents, selected_file):
     if contents is None:
-        return make_empty_figure("Upload a dataset first to generate a correlation heatmap")
+        return make_empty_figure("Upload a dataset with 2+ numeric columns to view correlations")
     dfs = parse_multiple(contents)
     if len(dfs) == 0:
         return make_empty_figure("No valid dataset found")
@@ -2438,7 +2549,18 @@ def generate_heatmap(n_clicks, contents, selected_file):
     if idx >= len(dfs):
         idx = 0
     df = dfs[idx]
-    corr = df.corr(numeric_only=True)
+    numeric_df = df.select_dtypes(include="number")
+    if numeric_df.shape[1] < 2:
+        return make_empty_figure("Need at least 2 numeric columns to generate a correlation heatmap")
+
+    capped = False
+    if numeric_df.shape[1] > _MAX_HEATMAP_COLS:
+        # Select highest-variance numeric columns for O(N * K^2) bounded correlation speed
+        top_cols = numeric_df.var().sort_values(ascending=False).head(_MAX_HEATMAP_COLS).index
+        numeric_df = numeric_df[top_cols]
+        capped = True
+
+    corr = numeric_df.corr()
     if corr.empty or corr.shape[0] < 2:
         return make_empty_figure("Need at least 2 numeric columns to generate a correlation heatmap")
     fig = px.imshow(
@@ -2456,15 +2578,23 @@ def generate_heatmap(n_clicks, contents, selected_file):
         textfont={"size": 10.5},
         hovertemplate="<b>%{x}</b> vs <b>%{y}</b><br>Pearson r: %{z:.2f}<extra></extra>",
     )
+    sub = (
+        f"Top {_MAX_HEATMAP_COLS} highest-variance numeric columns · Blue positive · Red negative"
+        if capped
+        else "Diverging scale centered at 0 · Blue positive · Red negative"
+    )
     fig = apply_tufte_style(
         fig,
         title="Correlation Matrix",
-        subtitle="Diverging scale centered at 0 · Blue positive · Red negative",
+        subtitle=sub,
         show_xgrid=False,
         show_ygrid=False,
         margin={"l": 20, "r": 20, "t": 62, "b": 24},
     )
-    fig.update_layout(coloraxis_colorbar={"title": "r", "thickness": 14, "len": 0.85})
+    fig.update_layout(
+        coloraxis_colorbar={"title": "r", "thickness": 14, "len": 0.85},
+        uirevision=f"heatmap-{idx}",
+    )
     fig.update_xaxes(showline=False)
     fig.update_yaxes(showline=False)
     return fig  
