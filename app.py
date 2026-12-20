@@ -6,11 +6,17 @@ import os
 import logging
 import base64#base64 string
 import hashlib
+import hmac
+import html as html_lib
+import secrets
 import threading
+import time
 import json
 import re
 from collections import OrderedDict
-from datetime import datetime
+from datetime import datetime, timedelta
+from flask import session, request, redirect, Response, jsonify
+from werkzeug.security import generate_password_hash, check_password_hash
 import dash_bootstrap_components as dbc
 from dash import dash_table
 from dash.dependencies import ALL
@@ -31,6 +37,258 @@ app = Dash(
     title="Dataset Explorer Dashboard",
 )
 server = app.server
+
+# ==========================================================================
+# Security & Authentication Configuration (Flask session + CSRF + Rate Limit)
+# ==========================================================================
+_SESSION_TIMEOUT_MIN = int(os.getenv("SESSION_TIMEOUT_MINUTES", "60"))
+_SECRET_KEY = os.getenv("APP_SECRET_KEY")
+if not _SECRET_KEY:
+    _SECRET_KEY = secrets.token_urlsafe(32)
+    logger.warning("APP_SECRET_KEY not set; using ephemeral key (sessions reset on restart).")
+
+server.config.update(
+    SECRET_KEY=_SECRET_KEY,
+    SESSION_COOKIE_HTTPONLY=True,
+    SESSION_COOKIE_SAMESITE="Lax",
+    SESSION_COOKIE_SECURE=os.getenv("COOKIE_SECURE", "false").lower() in ("1", "true", "yes"),
+    PERMANENT_SESSION_LIFETIME=timedelta(minutes=_SESSION_TIMEOUT_MIN),
+    MAX_CONTENT_LENGTH=int(os.getenv("MAX_UPLOAD_MB", "100")) * 1024 * 1024,
+)
+
+
+def _load_auth_users():
+    """Load hashed user credentials from env vars. Never stores plaintext."""
+    users = {}
+    raw_users_json = os.getenv("APP_USERS", "").strip()
+    if raw_users_json:
+        try:
+            parsed = json.loads(raw_users_json)
+            if isinstance(parsed, dict):
+                for uname, pw_or_hash in parsed.items():
+                    if not isinstance(uname, str) or not isinstance(pw_or_hash, str):
+                        continue
+                    if pw_or_hash.startswith(("scrypt:", "pbkdf2:")):
+                        users[uname.strip()] = pw_or_hash
+                    else:
+                        users[uname.strip()] = generate_password_hash(pw_or_hash)
+        except Exception as exc:
+            logger.error("Invalid APP_USERS JSON: %s", exc)
+
+    single_user = os.getenv("APP_USERNAME", "").strip()
+    single_hash = os.getenv("APP_PASSWORD_HASH", "").strip()
+    single_pw = os.getenv("APP_PASSWORD", "")
+    if single_user and single_hash:
+        users[single_user] = single_hash
+    elif single_user and single_pw:
+        users[single_user] = generate_password_hash(single_pw)
+    return users
+
+
+_AUTH_USERS = _load_auth_users()
+_AUTH_ENV = os.getenv("AUTH_ENABLED", "").strip().lower()
+# Auto-enable authentication whenever credentials are configured; allow explicit toggle.
+AUTH_ENABLED = (_AUTH_ENV in ("1", "true", "yes")) if _AUTH_ENV else bool(_AUTH_USERS)
+if AUTH_ENABLED and not _AUTH_USERS:
+    # Safe fail-closed behavior: do not expose dashboard without credentials
+    logger.warning("AUTH_ENABLED=true but no APP_USERS/APP_PASSWORD configured. Login will reject all attempts.")
+
+# Thread-safe IP login rate limiter (5 failed attempts -> 5-minute lockout)
+_LOGIN_ATTEMPTS_LOCK = threading.Lock()
+_LOGIN_ATTEMPTS = {}
+_MAX_LOGIN_ATTEMPTS = 5
+_LOCKOUT_SECONDS = 300
+
+
+def _client_ip():
+    forwarded = request.headers.get("X-Forwarded-For", "").split(",")[0].strip()
+    return forwarded or request.remote_addr or "unknown"
+
+
+def _is_locked_out(ip):
+    now = time.monotonic()
+    with _LOGIN_ATTEMPTS_LOCK:
+        entry = _LOGIN_ATTEMPTS.get(ip)
+        if not entry:
+            return False, 0
+        fails, lock_until = entry
+        if lock_until > now:
+            return True, int(lock_until - now)
+        if lock_until and lock_until <= now:
+            del _LOGIN_ATTEMPTS[ip]
+        return False, 0
+
+
+def _record_login_failure(ip):
+    now = time.monotonic()
+    with _LOGIN_ATTEMPTS_LOCK:
+        fails, _ = _LOGIN_ATTEMPTS.get(ip, (0, 0))
+        fails += 1
+        lock_until = (now + _LOCKOUT_SECONDS) if fails >= _MAX_LOGIN_ATTEMPTS else 0
+        _LOGIN_ATTEMPTS[ip] = (fails, lock_until)
+
+
+def _clear_login_failures(ip):
+    with _LOGIN_ATTEMPTS_LOCK:
+        _LOGIN_ATTEMPTS.pop(ip, None)
+
+
+def _get_csrf_token():
+    token = session.get("_csrf_token")
+    if not token:
+        token = secrets.token_urlsafe(24)
+        session["_csrf_token"] = token
+    return token
+
+
+def _is_safe_next(target):
+    return bool(target and target.startswith("/") and not target.startswith("//") and "\\" not in target)
+
+
+def _render_login_page(error_msg="", next_url="/"):
+    safe_next = html_lib.escape(next_url if _is_safe_next(next_url) else "/", quote=True)
+    csrf_tok = html_lib.escape(_get_csrf_token(), quote=True)
+    err_html = (
+        f'<div class="err" role="alert">{html_lib.escape(error_msg)}</div>'
+        if error_msg
+        else ""
+    )
+    return Response(
+        f"""<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Sign In — Dataset Explorer</title>
+<style>
+  *{{box-sizing:border-box}}
+  body{{margin:0;min-height:100vh;display:grid;place-items:center;padding:24px;
+        background:radial-gradient(circle at 80% 15%,rgba(59,130,246,.22),transparent 42%),
+                   linear-gradient(135deg,#0f172a,#1e293b);
+        font-family:"Inter","Segoe UI",system-ui,sans-serif;color:#0f172a}}
+  .card{{width:100%;max-width:400px;background:#fff;border-radius:16px;padding:32px;
+         box-shadow:0 24px 60px rgba(15,23,42,.38);border:1px solid rgba(255,255,255,.1)}}
+  .brand{{display:flex;align-items:center;gap:12px;margin-bottom:20px}}
+  .mark{{width:42px;height:42px;border-radius:11px;display:grid;place-items:center;
+         background:linear-gradient(135deg,#3b82f6,#2563eb);color:#fff;font-weight:700}}
+  h1{{margin:0;font-size:20px;font-weight:700;letter-spacing:-.02em}}
+  .sub{{margin:2px 0 0;font-size:13px;color:#64748b}}
+  label{{display:block;font-size:12px;font-weight:600;color:#334155;margin:14px 0 6px}}
+  input{{width:100%;height:42px;padding:0 12px;border:1px solid #cbd5e1;border-radius:9px;
+         font-size:14px;outline:none;transition:border-color .15s,box-shadow .15s}}
+  input:focus{{border-color:#2563eb;box-shadow:0 0 0 3px rgba(37,99,235,.18)}}
+  button{{width:100%;height:42px;margin-top:20px;border:none;border-radius:9px;
+          background:#2563eb;color:#fff;font-size:14px;font-weight:600;cursor:pointer;
+          transition:background .15s,transform .15s}}
+  button:hover{{background:#1d4ed8;transform:translateY(-1px)}}
+  .err{{margin-bottom:12px;padding:10px 12px;border-radius:9px;font-size:13px;
+        background:#fef2f2;color:#b91c1c;border:1px solid #fecaca}}
+  .foot{{margin-top:16px;font-size:11.5px;color:#94a3b8;text-align:center}}
+</style>
+</head>
+<body>
+  <main class="card">
+    <div class="brand">
+      <div class="mark">DE</div>
+      <div><h1>Dataset Explorer</h1><p class="sub">Protected analytics workspace</p></div>
+    </div>
+    {err_html}
+    <form method="POST" action="/login" autocomplete="off">
+      <input type="hidden" name="csrf_token" value="{csrf_tok}">
+      <input type="hidden" name="next" value="{safe_next}">
+      <label for="username">Username</label>
+      <input id="username" name="username" type="text" required autofocus autocomplete="username">
+      <label for="password">Password</label>
+      <input id="password" name="password" type="password" required autocomplete="current-password">
+      <button type="submit">Sign In</button>
+    </form>
+    <p class="foot">Session encrypted · Rate-limited · CSRF protected</p>
+  </main>
+</body>
+</html>""",
+        mimetype="text/html",
+    )
+
+
+@server.route("/health", methods=["GET"])
+def health_check():
+    return jsonify({"status": "ok", "auth_enabled": AUTH_ENABLED}), 200
+
+
+@server.route("/login", methods=["GET", "POST"])
+def login_route():
+    if not AUTH_ENABLED:
+        return redirect("/")
+    next_url = request.values.get("next", "/")
+    if not _is_safe_next(next_url):
+        next_url = "/"
+    if request.method == "GET":
+        if session.get("auth_user"):
+            return redirect(next_url)
+        return _render_login_page(next_url=next_url)
+
+    ip = _client_ip()
+    locked, wait_s = _is_locked_out(ip)
+    if locked:
+        return _render_login_page(
+            f"Too many failed attempts. Try again in {max(1, wait_s // 60)} min.",
+            next_url=next_url,
+        ), 429
+
+    submitted_csrf = request.form.get("csrf_token", "")
+    expected_csrf = session.get("_csrf_token", "")
+    if not expected_csrf or not hmac.compare_digest(submitted_csrf, expected_csrf):
+        return _render_login_page("Invalid or expired session token. Please try again.", next_url=next_url), 403
+
+    username = request.form.get("username", "").strip()
+    password = request.form.get("password", "")
+    stored_hash = _AUTH_USERS.get(username)
+    if stored_hash and check_password_hash(stored_hash, password):
+        _clear_login_failures(ip)
+        session.clear()
+        session.permanent = True
+        session["auth_user"] = username
+        session["auth_at"] = datetime.utcnow().isoformat()
+        session["_csrf_token"] = secrets.token_urlsafe(24)
+        logger.info("Authenticated login for user '%s' from %s", username, ip)
+        return redirect(next_url)
+
+    _record_login_failure(ip)
+    logger.warning("Failed login attempt for user '%s' from %s", username, ip)
+    return _render_login_page("Invalid username or password.", next_url=next_url), 401
+
+
+@server.route("/logout", methods=["GET", "POST"])
+def logout_route():
+    user = session.get("auth_user")
+    session.clear()
+    if user:
+        logger.info("User '%s' signed out", user)
+    return redirect("/login" if AUTH_ENABLED else "/")
+
+
+@server.before_request
+def enforce_authentication():
+    if not AUTH_ENABLED:
+        return None
+    path = request.path or "/"
+    if path in ("/login", "/logout", "/health") or path.startswith("/assets/"):
+        return None
+    if session.get("auth_user"):
+        return None
+    # Return JSON 401 for Dash API / callback calls instead of HTML redirect
+    if path.startswith("/_dash-"):
+        return jsonify({"error": "Authentication required"}), 401
+    return redirect(f"/login?next={path}")
+
+
+@server.after_request
+def apply_security_headers(response):
+    response.headers.setdefault("X-Content-Type-Options", "nosniff")
+    response.headers.setdefault("X-Frame-Options", "DENY")
+    response.headers.setdefault("Referrer-Policy", "strict-origin-when-cross-origin")
+    response.headers.setdefault("Permissions-Policy", "camera=(), microphone=(), geolocation=()")
+    return response
 
 # Shared light-theme DataTable configuration
 TABLE_STYLE_TABLE = {
@@ -73,18 +331,79 @@ GRAPH_CONFIG = {
     "displayModeBar": True,
     "displaylogo": False,
     "responsive": True,
-    "scrollZoom": True,
+    "scrollZoom": False,
     "modeBarButtonsToRemove": ["lasso2d", "select2d"],
 }
 
-# Thread-safe O(1) LRU cache for parsed uploads & stored JSON to avoid re-parsing on every callback
+# Thread-safe O(1) LRU cache for parsed uploads & per-dataset memoized stats.
+# dcc.Store holds only a tiny ~60-byte token instead of megabytes of JSON.
 _CACHE_LOCK = threading.Lock()
 _DF_CACHE = OrderedDict()
-_JSON_CACHE = OrderedDict()
-_MAX_CACHE_ENTRIES = 12
+_STATS_CACHE = OrderedDict()
+_MAX_CACHE_ENTRIES = 6
+_MAX_STATS_ENTRIES = 40
+_MAX_FILES = 20
 _WEBGL_THRESHOLD = 2000
 _MAX_SCATTER_POINTS = 50000
 _MAX_HEATMAP_COLS = 20
+
+
+def _disambiguate_names(filenames):
+    """Return unique display names in O(K) time using a dict counter."""
+    counts = {}
+    unique = []
+    for raw in filenames:
+        base = raw or "dataset"
+        n = counts.get(base, 0) + 1
+        counts[base] = n
+        unique.append(base if n == 1 else f"{base} ({n})")
+    return unique
+
+
+def _intersect_columns(dfs):
+    """Fast O(sum M_i) hash-set intersection starting from the smallest column set."""
+    if len(dfs) < 2:
+        return []
+    col_sets = [set(df.columns) for df in dfs]
+    col_sets.sort(key=len)
+    common = col_sets[0].intersection(*col_sets[1:])
+    return sorted(common)
+
+
+def _compute_dataset_metrics(frame, name):
+    """Single-pass O(N*M) metrics summary for one dataset."""
+    rows, cols = frame.shape
+    total_cells = rows * cols
+    missing = int(frame.isna().sum().sum()) if total_cells else 0
+    dups = int(frame.duplicated().sum()) if rows else 0
+    missing_pct = round((missing / total_cells) * 100, 2) if total_cells else 0.0
+    dup_pct = round((dups / rows) * 100, 2) if rows else 0.0
+    mem_mb = round(frame.memory_usage(deep=False).sum() / (1024 * 1024), 2)
+    return {
+        "Dataset": name,
+        "Rows": rows,
+        "Columns": cols,
+        "Missing Values": missing,
+        "Missing %": missing_pct,
+        "Duplicate Rows": dups,
+        "Duplicate %": dup_pct,
+        "Memory (MB)": mem_mb,
+    }
+
+
+def _merge_all_frames(dfs, merge_col, how="inner"):
+    """Sequential hash-join across 2..20 DataFrames in O(sum N_i) average time."""
+    merged = dfs[0]
+    for i, right in enumerate(dfs[1:], start=2):
+        # Avoid column collisions across 3+ merged files
+        merged = pd.merge(
+            merged,
+            right,
+            on=merge_col,
+            how=how,
+            suffixes=("", f"_f{i}"),
+        )
+    return merged
 
 
 def _cache_get(cache, key):
@@ -103,13 +422,63 @@ def _cache_set(cache, key, value):
             cache.popitem(last=False)
 
 
+def _get_dataset_stats(cache_key, idx, df):
+    """Memoize missing counts, duplicates, dtypes, and memory in O(1) on repeat reads."""
+    stats_key = (cache_key, idx) if cache_key else None
+    if stats_key is not None:
+        with _CACHE_LOCK:
+            cached = _STATS_CACHE.get(stats_key)
+            if cached is not None:
+                _STATS_CACHE.move_to_end(stats_key)
+                return cached
+
+    rows, cols = df.shape
+    total_cells = rows * cols
+    missing_by_col = df.isna().sum() if total_cells else pd.Series(dtype=int)
+    missing_total = int(missing_by_col.sum()) if total_cells else 0
+    dup_total = int(df.duplicated().sum()) if rows else 0
+    numeric_cols = df.select_dtypes(include="number").columns
+    mem_mb = df.memory_usage(deep=False).sum() / (1024 * 1024)
+    missing_pct = round((missing_total / total_cells) * 100, 2) if total_cells else 0.0
+    dup_pct = round((dup_total / rows) * 100, 2) if rows else 0.0
+    score = max(0, round(100 - missing_pct - dup_pct)) if total_cells else 0
+
+    stats = {
+        "rows": rows,
+        "cols": cols,
+        "total_cells": total_cells,
+        "missing_by_col": missing_by_col,
+        "missing_total": missing_total,
+        "dup_total": dup_total,
+        "numeric_cols": numeric_cols,
+        "num_count": len(numeric_cols),
+        "cat_count": cols - len(numeric_cols),
+        "mem_mb": mem_mb,
+        "missing_pct": missing_pct,
+        "dup_pct": dup_pct,
+        "score": score,
+    }
+    if stats_key is not None:
+        with _CACHE_LOCK:
+            _STATS_CACHE[stats_key] = stats
+            _STATS_CACHE.move_to_end(stats_key)
+            while len(_STATS_CACHE) > _MAX_STATS_ENTRIES:
+                _STATS_CACHE.popitem(last=False)
+    return stats
+
+
 def _hash_contents(items):
-    h = hashlib.sha256()
+    h = hashlib.blake2b(digest_size=16)
     for item in items:
         s = item if isinstance(item, str) else str(item)
         h.update(str(len(s)).encode("ascii"))
         h.update(b":")
-        h.update(s.encode("utf-8", errors="ignore"))
+        # Sample head/tail/length for very large payloads to keep hashing O(1) for big CSVs
+        if len(s) > 65536:
+            h.update(s[:32768].encode("utf-8", errors="ignore"))
+            h.update(s[-32768:].encode("utf-8", errors="ignore"))
+        else:
+            h.update(s.encode("utf-8", errors="ignore"))
         h.update(b"|")
     return h.hexdigest()
 
@@ -275,8 +644,14 @@ app.layout = html.Div(
                             className="sa-header-badges",
                             children=[
                                 html.Span("CSV & Excel", className="sa-badge"),
-                                html.Span("Up to 2 Datasets", className="sa-badge"),
+                                html.Span(f"Up to {_MAX_FILES} Datasets", className="sa-badge"),
                                 html.Span("Interactive EDA", className="sa-badge sa-badge-accent"),
+                                html.A(
+                                    "Sign out",
+                                    href="/logout",
+                                    className="sa-badge sa-logout-link",
+                                    style={"display": "inline-flex" if AUTH_ENABLED else "none"},
+                                ),
                             ],
                         ),
                     ],
@@ -293,7 +668,7 @@ app.layout = html.Div(
                                 html.Div(
                                     children=[
                                         html.Div("Upload Data", className="sa-step-title"),
-                                        html.Div("Add 1 or 2 CSV / Excel files", className="sa-step-desc"),
+                                        html.Div(f"Add 1–{_MAX_FILES} CSV / Excel files", className="sa-step-desc"),
                                     ]
                                 ),
                             ],
@@ -343,7 +718,7 @@ app.layout = html.Div(
                                             ]
                                         ),
                                         html.Span(
-                                            "Hold Ctrl / Cmd to select two files together",
+                                            f"Hold Ctrl / Cmd to select up to {_MAX_FILES} files together",
                                             className="sa-helper-text",
                                         ),
                                     ],
@@ -361,7 +736,7 @@ app.layout = html.Div(
                                                     html.Div(
                                                         [
                                                             "Drag and drop files here, or ",
-                                                            html.A("browse to select up to 2 CSV / Excel files"),
+                                                            html.A(f"browse to select up to {_MAX_FILES} CSV / Excel files"),
                                                         ],
                                                         className="sa-dropzone-title",
                                                     ),
@@ -788,6 +1163,8 @@ app.layout = html.Div(
                                                                 html.Div(id="recommendation-panel", className="sa-report-slot"),
                                                                 html.Div(id="quality-report", className="sa-report-slot"),
                                                                 html.Div(id="outlier-report", className="sa-report-slot"),
+                                                                html.Div(id="strong-correlations", className="sa-report-slot"),
+                                                                html.Div(id="top-correlations", className="sa-report-slot"),
                                                                 dbc.Card(
                                                                     className="sa-surface sa-chart-card sa-report-span-2",
                                                                     children=[
@@ -807,8 +1184,6 @@ app.layout = html.Div(
                                                                         ),
                                                                     ],
                                                                 ),
-                                                                html.Div(id="strong-correlations", className="sa-report-slot"),
-                                                                html.Div(id="top-correlations", className="sa-report-slot"),
                                                             ],
                                                         ),
                                                         html.Div(
@@ -956,7 +1331,7 @@ app.layout = html.Div(
 def parse_multiple(contents_list):
     if not contents_list:
         return []
-    sliced = contents_list[:2]
+    sliced = contents_list[:_MAX_FILES]
     cache_key = _hash_contents(sliced)
     cached = _cache_get(_DF_CACHE, cache_key)
     if cached is not None:
@@ -985,25 +1360,32 @@ def parse_multiple(contents_list):
                 df = pd.read_excel(io.BytesIO(decoded))
             except Exception:
                 df = pd.DataFrame()
+        del decoded
         dfs.append(df)
 
     _cache_set(_DF_CACHE, cache_key, dfs)
     return dfs
 
 
-def load_stored_data(stored_data):
+def _load_with_key(stored_data):
+    """Resolve stored token dict or legacy JSON list in O(1) without browser bloat."""
     if not stored_data:
-        return []
-    cache_key = _hash_contents(stored_data)
-    cached = _cache_get(_JSON_CACHE, cache_key)
-    if cached is not None:
-        return cached
+        return None, []
+    if isinstance(stored_data, dict) and "key" in stored_data:
+        key = stored_data["key"]
+        dfs = _cache_get(_DF_CACHE, key)
+        return key, (dfs if dfs is not None else [])
+    if isinstance(stored_data, list):
+        dfs = [
+            pd.read_json(io.StringIO(data), orient="split")
+            for data in stored_data
+        ]
+        return None, dfs
+    return None, []
 
-    dfs = [
-        pd.read_json(io.StringIO(data), orient="split")
-        for data in stored_data
-    ]
-    _cache_set(_JSON_CACHE, cache_key, dfs)
+
+def load_stored_data(stored_data):
+    _, dfs = _load_with_key(stored_data)
     return dfs
 
 
@@ -1071,7 +1453,7 @@ def apply_structured_filter(df, col, op, raw_value):
 )
 def update_kpis(selected_file, stored_data):
 
-    dfs = load_stored_data(stored_data)
+    cache_key, dfs = _load_with_key(stored_data)
 
     if not dfs:
         return ""
@@ -1081,24 +1463,10 @@ def update_kpis(selected_file, stored_data):
     if idx >= len(dfs):
         idx = 0
 
+    st = _get_dataset_stats(cache_key, idx, dfs[idx])
+    missing_pct = st["missing_pct"]
+    score = st["score"]
     df = dfs[idx]
-    total_cells = df.shape[0] * df.shape[1]
-    if total_cells == 0:
-        missing_pct = 0.0
-        score = 0
-    else:
-        missing_pct = round(
-            (df.isna().sum().sum() / total_cells) * 100,
-            2
-        )
-        score = max(
-            0,
-            round(
-                100 -
-                missing_pct -
-                (df.duplicated().sum() / len(df)) * 100
-            )
-        )
     return dbc.Row(
         className="g-3",
         children=[
@@ -1167,16 +1535,16 @@ example ⇓
 )
 def recommendations(selected_file, stored_data):
 
-    dfs = load_stored_data(stored_data)
+    cache_key, dfs = _load_with_key(stored_data)
 
     if not dfs:
         return ""
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
-    df = dfs[idx]
+    st = _get_dataset_stats(cache_key, idx, dfs[idx])
     recommendations = []
-    missing = df.isna().sum().sum()
+    missing = st["missing_total"]
     if missing > 0:
         recommendations.append(
             html.Li(
@@ -1184,7 +1552,7 @@ def recommendations(selected_file, stored_data):
                 className="sa-list-item",
             )
         )
-    duplicates = df.duplicated().sum()
+    duplicates = st["dup_total"]
 
     if duplicates > 0:
         recommendations.append(
@@ -1193,7 +1561,7 @@ def recommendations(selected_file, stored_data):
                 className="sa-list-item",
             )
         )
-    if len(df.columns) > 20:
+    if st["cols"] > 20:
         recommendations.append(
             html.Li(
                 "High column count detected. Focus on key features when visualizing or correlating.",
@@ -1224,7 +1592,7 @@ def recommendations(selected_file, stored_data):
     prevent_initial_call=True
 )
 def dataset_insights(selected_file, stored_data):
-    dfs = load_stored_data(stored_data)
+    cache_key, dfs = _load_with_key(stored_data)
     if not dfs:
         return ""
     idx = selected_file if selected_file is not None else 0
@@ -1237,15 +1605,12 @@ def dataset_insights(selected_file, stored_data):
             color="warning"
         )
 
-    missing_col = df.isnull().sum().idxmax()
-    missing_count = df.isnull().sum().max()
-
-    numeric_cols = len(
-        df.select_dtypes(include="number").columns
-    )
-    categorical_cols = len(
-        df.select_dtypes(exclude="number").columns
-    )
+    st = _get_dataset_stats(cache_key, idx, df)
+    missing_series = st["missing_by_col"]
+    missing_col = missing_series.idxmax() if len(missing_series) else "N/A"
+    missing_count = int(missing_series.max()) if len(missing_series) else 0
+    numeric_cols = st["num_count"]
+    categorical_cols = st["cat_count"]
     return dbc.Card(
         className="sa-surface sa-info-card h-100",
         children=[
@@ -1280,18 +1645,11 @@ def update_merge_columns(contents):
     dfs = parse_multiple(contents)
 
     if len(dfs) < 2:
-        return [], None 
+        return [], None
 
-    common = list(
-        set(dfs[0].columns) &
-        set(dfs[1].columns)
-    )
-    logger.debug("Common columns detected: %s", common)
-    options = [
-        {"label": col, "value": col}
-        for col in common
-    ]
-
+    common = _intersect_columns(dfs)
+    logger.debug("Common columns detected across %d files: %s", len(dfs), common)
+    options = [{"label": col, "value": col} for col in common]
     default_value = common[0] if common else None
 
     return options, default_value
@@ -1329,34 +1687,68 @@ def strong_correlations(selected_file, stored_data):
             "No numeric columns found.",
             color="warning"
         )
-    results = [
-        html.Li(
-            f"{col1} ↔ {col2} = {corr.loc[col1, col2]:.2f}",
-            className="sa-list-item",
-        )
+    pairs = [
+        (col1, col2, float(corr.loc[col1, col2]))
         for col1, col2 in combinations(corr.columns, 2)
         if pd.notna(corr.loc[col1, col2]) and abs(corr.loc[col1, col2]) >= 0.75
     ]
-    if not results:
-        return dbc.Alert(
-            "No strong correlations found.",
-            color="info"
+    pairs.sort(key=lambda x: abs(x[2]), reverse=True)
+    if not pairs:
+        return dbc.Card(
+            className="sa-surface sa-info-card",
+            children=[
+                dbc.CardHeader(
+                    className="sa-card-header-compact",
+                    children=[html.H5("Strong Correlations", className="sa-card-title"), html.Span("|r| ≥ 0.75", className="sa-badge")],
+                ),
+                dbc.CardBody(html.P("No strong correlations (|r| ≥ 0.75) detected in this dataset.", className="sa-helper-text mb-0")),
+            ],
         )
+    results = [
+        html.Div(
+            className="sa-corr-row",
+            children=[
+                html.Div(
+                    className="sa-corr-labels",
+                    children=[
+                        html.Span(f"{col1} ↔ {col2}", className="sa-corr-pair"),
+                        html.Span(
+                            f"{val:+.2f}",
+                            className=f"sa-corr-val {'sa-corr-pos' if val >= 0 else 'sa-corr-neg'}",
+                        ),
+                    ],
+                ),
+                html.Div(
+                    className="sa-bar-track",
+                    children=[
+                        html.Div(
+                            className=f"sa-bar-fill {'sa-bar-pos' if val >= 0 else 'sa-bar-neg'}",
+                            style={"width": f"{min(100, int(round(abs(val) * 100)))}%"},
+                        )
+                    ],
+                ),
+            ],
+        )
+        for col1, col2, val in pairs[:6]
+    ]
     body_children = []
     if limited:
         body_children.append(
             html.Small(
-                "Showing correlation analysis for first 15 numeric columns to improve performance.",
+                "Showing correlation analysis for first 15 numeric columns for speed.",
                 className="sa-helper-text d-block mb-2",
             )
         )
-    body_children.append(html.Ul(results, className="sa-clean-list"))
+    body_children.append(html.Div(results, className="sa-corr-list"))
     return dbc.Card(
-        className="sa-surface sa-info-card h-100",
+        className="sa-surface sa-info-card",
         children=[
             dbc.CardHeader(
                 className="sa-card-header-compact",
-                children=[html.H5("Strong Correlations", className="sa-card-title")],
+                children=[
+                    html.H5("Strong Correlations", className="sa-card-title"),
+                    html.Span(f"{len(pairs)} found · |r| ≥ 0.75", className="sa-badge sa-badge-accent"),
+                ],
             ),
             dbc.CardBody(body_children),
         ],
@@ -1375,32 +1767,9 @@ def download_comparison(n_clicks, contents, filenames):
     dfs = parse_multiple(contents)
     if len(dfs) < 2:
         return None, no_update
-    df1 = dfs[0]
-    df2 = dfs[1]
-    name1, name2 = filenames[0], filenames[1]
-    if name1 == name2:
-        name1, name2 = f"{name1} (1)", f"{name2} (2)"
-
-    comparison = pd.DataFrame({
-        "Metric": [
-            "Rows",
-            "Columns",
-            "Missing Values",
-            "Duplicate Rows"
-        ],
-        name1: [
-            len(df1),
-            len(df1.columns),
-            int(df1.isna().sum().sum()),
-            int(df1.duplicated().sum())
-        ],
-        name2: [
-            len(df2),
-            len(df2.columns),
-            int(df2.isna().sum().sum()),
-            int(df2.duplicated().sum())
-        ]
-    })
+    names = _disambiguate_names(filenames[:len(dfs)])
+    rows = [_compute_dataset_metrics(df, name) for df, name in zip(dfs, names)]
+    comparison = pd.DataFrame(rows)
 
     return dcc.send_data_frame(
         comparison.to_csv,
@@ -1500,38 +1869,60 @@ def outlier_report(selected_file, stored_data):
     ).columns
 
     report = []
+    total_rows = max(len(df), 1)
+    total_outliers = 0
 
     for col in numeric_cols:
-
         Q1 = df[col].quantile(0.25)
         Q3 = df[col].quantile(0.75)
-
         IQR = Q3 - Q1
-
         lower = Q1 - 1.5 * IQR
         upper = Q3 + 1.5 * IQR
-
-        count = len(
-            df[
-                (df[col] < lower) |
-                (df[col] > upper)
-            ]
-        )
+        count = int(((df[col] < lower) | (df[col] > upper)).sum())
+        total_outliers += count
+        pct = (count / total_rows) * 100.0
+        severity = "clean" if count == 0 else ("warn" if pct < 5 else "high")
         report.append(
             html.Div(
-                [html.Span(col, className="sa-stat-key"), html.Span(f"{count:,} outliers", className="sa-stat-val")],
-                className="sa-stat-row",
+                className="sa-corr-row",
+                children=[
+                    html.Div(
+                        className="sa-corr-labels",
+                        children=[
+                            html.Span(col, className="sa-corr-pair"),
+                            html.Span(
+                                f"{count:,} ({pct:.1f}%)" if count > 0 else "0 clean",
+                                className=f"sa-outlier-pill sa-outlier-{severity}",
+                            ),
+                        ],
+                    ),
+                    html.Div(
+                        className="sa-bar-track",
+                        children=[
+                            html.Div(
+                                className=f"sa-bar-fill sa-bar-outlier-{severity}",
+                                style={"width": f"{min(100, int(round(pct * 4))) if count > 0 else 0}%"},
+                            )
+                        ],
+                    ),
+                ],
             )
         )
     return dbc.Card(
-        className="sa-surface sa-info-card h-100",
+        className="sa-surface sa-info-card",
         children=[
             dbc.CardHeader(
                 className="sa-card-header-compact",
-                children=[html.H5("Outlier Report (IQR)", className="sa-card-title")],
+                children=[
+                    html.H5("Outlier Report (IQR)", className="sa-card-title"),
+                    html.Span(
+                        f"{total_outliers:,} total" if total_outliers > 0 else "All clean",
+                        className=f"sa-status-badge {'sa-status-success' if total_outliers == 0 else 'sa-status-warning'}",
+                    ),
+                ],
             ),
             dbc.CardBody(
-                html.Div(report, className="sa-stat-rows")
+                html.Div(report, className="sa-corr-list")
                 if report
                 else html.P("No numeric columns found for outlier detection.", className="sa-helper-text mb-0")
             ),
@@ -1595,27 +1986,50 @@ def top_correlations(selected_file, stored_data):
     )
 
     top = [
-        html.Li(
-            f"{c1} ↔ {c2} : {val:.2f}",
-            className="sa-list-item",
+        html.Div(
+            className="sa-corr-row",
+            children=[
+                html.Div(
+                    className="sa-corr-labels",
+                    children=[
+                        html.Span(f"{c1} ↔ {c2}", className="sa-corr-pair"),
+                        html.Span(
+                            f"{val:+.2f}",
+                            className=f"sa-corr-val {'sa-corr-pos' if val >= 0 else 'sa-corr-neg'}",
+                        ),
+                    ],
+                ),
+                html.Div(
+                    className="sa-bar-track",
+                    children=[
+                        html.Div(
+                            className=f"sa-bar-fill {'sa-bar-pos' if val >= 0 else 'sa-bar-neg'}",
+                            style={"width": f"{min(100, int(round(abs(val) * 100)))}%"},
+                        )
+                    ],
+                ),
+            ],
         )
-        for c1, c2, val in pairs[:3]
+        for c1, c2, val in pairs[:5]
     ]
     body_children = []
     if limited:
         body_children.append(
             html.Small(
-                "Showing correlation analysis for first 15 numeric columns to improve performance.",
+                "Showing correlation analysis for first 15 numeric columns for speed.",
                 className="sa-helper-text d-block mb-2",
             )
         )
-    body_children.append(html.Ul(top, className="sa-clean-list"))
+    body_children.append(html.Div(top, className="sa-corr-list"))
     return dbc.Card(
-        className="sa-surface sa-info-card h-100",
+        className="sa-surface sa-info-card",
         children=[
             dbc.CardHeader(
                 className="sa-card-header-compact",
-                children=[html.H5("Top Correlations", className="sa-card-title")],
+                children=[
+                    html.H5("Top Correlations", className="sa-card-title"),
+                    html.Span(f"Top {min(5, len(pairs))} pairs", className="sa-badge"),
+                ],
             ),
             dbc.CardBody(body_children),
         ],
@@ -1630,7 +2044,7 @@ def top_correlations(selected_file, stored_data):
 def merge_files(n_clicks, contents, merge_col):
 
     if contents is None:
-        return dbc.Alert("Upload two files first.", color="warning")
+        return dbc.Alert("Upload at least 2 files first.", color="warning")
 
     if merge_col is None:
         return dbc.Alert("Select a join column above before merging.", color="info")
@@ -1638,24 +2052,20 @@ def merge_files(n_clicks, contents, merge_col):
     dfs = parse_multiple(contents)
 
     if len(dfs) < 2:
-        return dbc.Alert("Please upload two datasets to merge.", color="warning")
+        return dbc.Alert("Please upload at least 2 datasets to merge.", color="warning")
 
-    if merge_col not in dfs[0].columns or merge_col not in dfs[1].columns:
+    missing_in = [i + 1 for i, d in enumerate(dfs) if merge_col not in d.columns]
+    if missing_in:
         return dbc.Alert(
-            f"Column '{merge_col}' is not present in both datasets.",
+            f"Column '{merge_col}' is missing in dataset(s): {missing_in}.",
             color="warning"
         )
 
     try:
-        merged = pd.merge(
-            dfs[0],
-            dfs[1],
-            on=merge_col,
-            how="inner"
-        )
+        merged = _merge_all_frames(dfs, merge_col, how="inner")
     except Exception as e:
         return dbc.Alert(
-            f"Could not merge datasets on '{merge_col}': {e}",
+            f"Could not merge {len(dfs)} datasets on '{merge_col}': {e}",
             color="danger"
         )
     return dbc.Card(
@@ -1688,17 +2098,14 @@ def merge_files(n_clicks, contents, merge_col):
     prevent_initial_call=True
 )
 def dataset_overview(selected_file, stored_data):
-    dfs = load_stored_data(stored_data)
+    cache_key, dfs = _load_with_key(stored_data)
     if not dfs:
         return ""
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
     df = dfs[idx]
-    memory_mb = (
-        df.memory_usage(deep=True).sum()
-        / 1024 / 1024
-    )
+    st = _get_dataset_stats(cache_key, idx, df)
     return dbc.Card(
         className="sa-surface sa-info-card h-100",
         children=[
@@ -1713,13 +2120,13 @@ def dataset_overview(selected_file, stored_data):
                 html.Div(
                     className="sa-stat-rows",
                     children=[
-                        html.Div([html.Span("Rows", className="sa-stat-key"), html.Span(f"{len(df):,}", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Columns", className="sa-stat-key"), html.Span(f"{len(df.columns):,}", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Missing values", className="sa-stat-key"), html.Span(f"{int(df.isna().sum().sum()):,}", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Duplicate rows", className="sa-stat-key"), html.Span(f"{int(df.duplicated().sum()):,}", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Memory usage", className="sa-stat-key"), html.Span(f"{memory_mb:.2f} MB", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Numeric columns", className="sa-stat-key"), html.Span(f"{len(df.select_dtypes(include='number').columns)}", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Categorical columns", className="sa-stat-key"), html.Span(f"{len(df.select_dtypes(exclude='number').columns)}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Rows", className="sa-stat-key"), html.Span(f"{st['rows']:,}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Columns", className="sa-stat-key"), html.Span(f"{st['cols']:,}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Missing values", className="sa-stat-key"), html.Span(f"{st['missing_total']:,}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Duplicate rows", className="sa-stat-key"), html.Span(f"{st['dup_total']:,}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Memory usage", className="sa-stat-key"), html.Span(f"{st['mem_mb']:.2f} MB", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Numeric columns", className="sa-stat-key"), html.Span(f"{st['num_count']}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Categorical columns", className="sa-stat-key"), html.Span(f"{st['cat_count']}", className="sa-stat-val")], className="sa-stat-row"),
                     ],
                 )
             ),
@@ -1780,10 +2187,11 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
     df, filter_error = apply_structured_filter(df, filter_col, filter_op, filter_val)
     # Dropdown options
     if filenames is None:
-        filenames=[]
+        filenames = []
+    display_names = _disambiguate_names(filenames[:_MAX_FILES])
     file_options = [
         {"label": name, "value": i}
-        for i, name in enumerate(filenames[:2])
+        for i, name in enumerate(display_names)
     ]
     axis_options = [
         {"label": col, "value": col}
@@ -1828,7 +2236,7 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
             fig = apply_tufte_style(
                 fig,
                 title=f"Distribution of {valid_x}",
-                subtitle="Frequency histogram with white bin separators · scroll to zoom",
+                subtitle="Frequency histogram with white bin separators · drag to zoom",
                 zero_y=True,
             )
             fig.update_yaxes(title_text="Count")
@@ -1909,7 +2317,7 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
             sub = (
                 f"Sampled {_MAX_SCATTER_POINTS:,} of {total_pts:,} rows (WebGL accelerated)"
                 if sampled
-                else f"{total_pts:,} observations · {'WebGL accelerated · ' if use_webgl else ''}scroll to zoom, drag to box-zoom"
+                else f"{total_pts:,} observations · {'WebGL accelerated · ' if use_webgl else ''}drag to box-zoom, +/- to zoom"
             )
             fig = apply_tufte_style(
                 fig,
@@ -2136,16 +2544,22 @@ def show_file_cards(contents, filenames):
         )
     if filenames is None:
         return []
-    cols=[]  
-    if len(filenames) > 2:#adding the message to guide the user
+    cols = []
+    if len(filenames) > _MAX_FILES:
         cols.append(
             dbc.Col(
-                dbc.Alert("Only the first 2 files are loaded. Extra files were ignored.", color="warning", className="mb-2 py-2"),
-                width=12
+                dbc.Alert(
+                    f"Only the first {_MAX_FILES} files are loaded. Extra files were ignored.",
+                    color="warning",
+                    className="mb-2 py-2",
+                ),
+                width=12,
             )
         )
     dfs = parse_multiple(contents)
-    for i, name in enumerate(filenames[:2]):#for first 2 files
+    display_names = _disambiguate_names(filenames[:_MAX_FILES])
+    col_lg = 4 if len(display_names) > 2 else 6
+    for i, name in enumerate(display_names):
         if i >= len(dfs):
             break
         card = html.Div(
@@ -2172,7 +2586,7 @@ def show_file_cards(contents, filenames):
                 ),
             ],
         )
-        cols.append(dbc.Col(card, xs=12, md=6))
+        cols.append(dbc.Col(card, xs=12, md=6, lg=col_lg))
     return dbc.Row(cols, className="g-3 mt-1")
 @app.callback(
     Output("preview-area", "children"),
@@ -2237,9 +2651,14 @@ def show_datatypes(n_clicks, contents, selected_file):
     if idx >= len(dfs):
         idx = 0
     df = dfs[idx]
+    total_rows = max(len(df), 1)
+    nulls = df.isna().sum()
     datatype_df = pd.DataFrame({
-        "Column": df.columns,
-        "Data Type": [str(dtype) for dtype in df.dtypes]
+        "Column": df.columns.astype(str),
+        "Data Type": [str(dtype) for dtype in df.dtypes],
+        "Non-Null": [int(total_rows - nulls[c]) if len(df) else 0 for c in df.columns],
+        "Missing %": [round((float(nulls[c]) / total_rows) * 100, 1) if len(df) else 0.0 for c in df.columns],
+        "Unique": [int(df[c].nunique(dropna=True)) for c in df.columns],
     })
     return dash_table.DataTable(
         data=datatype_df.to_dict("records"),
@@ -2312,46 +2731,32 @@ def show_duplicates(n_clicks, contents, selected_file):
 )
 def compare_files(n_clicks, contents, filenames):
     if contents is None or not filenames or len(filenames) < 2:
-        return dbc.Alert("Upload two files first.", color="warning")
+        return dbc.Alert("Upload at least 2 files to compare.", color="warning")
     dfs = parse_multiple(contents)
     if len(dfs) < 2:
-        return dbc.Alert("Please upload two datasets to compare.", color="warning")
-    df1 = dfs[0]
-    df2 = dfs[1]
-    name1, name2 = filenames[0], filenames[1]
-    if name1 == name2:
-        name1, name2 = f"{name1} (1)", f"{name2} (2)"
-    def calc_metrics(frame):
-        total_cells = frame.shape[0] * frame.shape[1]
-        missing = int(frame.isna().sum().sum())
-        dups = int(frame.duplicated().sum())
-        missing_pct = round((missing / total_cells) * 100, 2) if total_cells else 0.0
-        dup_pct = round((dups / len(frame)) * 100, 2) if len(frame) else 0.0
-        return [len(frame), len(frame.columns), missing, dups, missing_pct, dup_pct]
-    comparison = pd.DataFrame({
-        "Metric":[
-            "Rows",
-            "Columns",
-            "Missing Values",
-            "Duplicate Rows",
-            "Missing %",
-            "Duplicate %"
-        ],
-        name1: calc_metrics(df1),
-        name2: calc_metrics(df2)
-    })
+        return dbc.Alert("Please upload at least 2 datasets to compare.", color="warning")
+    names = _disambiguate_names(filenames[:len(dfs)])
+    # Single-pass O(sum N_i * M_i) metrics computation across up to 20 datasets
+    comparison = pd.DataFrame([
+        _compute_dataset_metrics(df, name)
+        for df, name in zip(dfs, names)
+    ])
     return dbc.Card(
         className="sa-surface sa-info-card",
         children=[
             dbc.CardHeader(
                 className="sa-card-header-compact",
-                children=[html.H5("Dataset Comparison", className="sa-card-title")],
+                children=[
+                    html.H5("Dataset Comparison", className="sa-card-title"),
+                    html.Span(f"{len(dfs)} datasets · single-pass summary", className="sa-badge"),
+                ],
             ),
             dbc.CardBody(
                 dash_table.DataTable(
                     data=comparison.to_dict("records"),
                     columns=[{"name": i, "id": i} for i in comparison.columns],
-                    page_size=10,
+                    page_size=20,
+                    sort_action="native",
                     style_table=TABLE_STYLE_TABLE,
                     style_header=TABLE_STYLE_HEADER,
                     style_cell=TABLE_STYLE_CELL,
@@ -2368,14 +2773,12 @@ def compare_files(n_clicks, contents, filenames):
 )
 def common_columns(n_clicks, contents):
     if contents is None:
-        return dbc.Alert("Upload two files first.", color="warning")
+        return dbc.Alert("Upload at least 2 files first.", color="warning")
     dfs = parse_multiple(contents)
 
     if len(dfs) < 2:
-        return dbc.Alert("Please upload two datasets to inspect common columns.", color="warning")
-    common = sorted(
-    list(set(dfs[0].columns) & set(dfs[1].columns))
-    )
+        return dbc.Alert("Please upload at least 2 datasets to inspect common columns.", color="warning")
+    common = _intersect_columns(dfs)
     return dbc.Card(
         className="sa-surface sa-info-card",
         children=[
@@ -2383,7 +2786,7 @@ def common_columns(n_clicks, contents):
                 className="sa-card-header-compact",
                 children=[
                     html.H5("Common Columns", className="sa-card-title"),
-                    html.Span(f"{len(common)} shared", className="sa-badge"),
+                    html.Span(f"{len(common)} shared across {len(dfs)} files", className="sa-badge"),
                 ],
             ),
             dbc.CardBody(
@@ -2392,7 +2795,7 @@ def common_columns(n_clicks, contents):
                     className="sa-pill-group",
                 )
                 if common
-                else html.P("No common columns found between the two datasets.", className="sa-helper-text mb-0")
+                else html.P(f"No common columns found across all {len(dfs)} datasets.", className="sa-helper-text mb-0")
             ),
         ],
     )
@@ -2404,7 +2807,7 @@ def common_columns(n_clicks, contents):
 )
 #quality status (Excellent/warning/Danger)
 def dataset_score(selected_file, stored_data):
-    dfs =load_stored_data(stored_data)
+    cache_key, dfs = _load_with_key(stored_data)
     if not dfs:
         return ""
     idx = selected_file if selected_file is not None else 0
@@ -2416,18 +2819,10 @@ def dataset_score(selected_file, stored_data):
         "Dataset is empty",
         color="warning"
     )
-    missing_pct = (
-        df.isna().sum().sum()
-        /
-        (df.shape[0] * df.shape[1])
-    ) * 100
-    duplicate_pct =0 if len(df)==0 else (
-        df.duplicated().sum()/len(df)
-    ) * 100
-    score = max(
-        0,
-        round(100 - missing_pct - duplicate_pct)
-    )
+    st = _get_dataset_stats(cache_key, idx, df)
+    missing_pct = st["missing_pct"]
+    duplicate_pct = st["dup_pct"]
+    score = st["score"]
     color = (
         "success" if score >= 80
         else "warning" if score >= 50
@@ -2470,13 +2865,13 @@ def dataset_score(selected_file, stored_data):
     prevent_initial_call=True
 )
 def quality_report(selected_file, stored_data):
-    dfs = load_stored_data(stored_data)
+    cache_key, dfs = _load_with_key(stored_data)
     if not dfs:
         return ""
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
-    df = dfs[idx]
+    st = _get_dataset_stats(cache_key, idx, dfs[idx])
     return dbc.Card(
         className="sa-surface sa-info-card h-100",
         children=[
@@ -2488,10 +2883,10 @@ def quality_report(selected_file, stored_data):
                 html.Div(
                     className="sa-stat-rows",
                     children=[
-                        html.Div([html.Span("Missing values", className="sa-stat-key"), html.Span(f"{int(df.isna().sum().sum()):,}", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Duplicate rows", className="sa-stat-key"), html.Span(f"{int(df.duplicated().sum()):,}", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Columns", className="sa-stat-key"), html.Span(f"{len(df.columns):,}", className="sa-stat-val")], className="sa-stat-row"),
-                        html.Div([html.Span("Rows", className="sa-stat-key"), html.Span(f"{len(df):,}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Missing values", className="sa-stat-key"), html.Span(f"{st['missing_total']:,}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Duplicate rows", className="sa-stat-key"), html.Span(f"{st['dup_total']:,}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Columns", className="sa-stat-key"), html.Span(f"{st['cols']:,}", className="sa-stat-val")], className="sa-stat-row"),
+                        html.Div([html.Span("Rows", className="sa-stat-key"), html.Span(f"{st['rows']:,}", className="sa-stat-val")], className="sa-stat-row"),
                     ],
                 )
             ),
@@ -2515,15 +2910,10 @@ def download_merged_file(n_clicks, contents, merge_col):
     dfs = parse_multiple(contents)
     if len(dfs) < 2:
         return None, no_update
-    if merge_col not in dfs[0].columns or merge_col not in dfs[1].columns:
+    if any(merge_col not in d.columns for d in dfs):
         return None, no_update
     try:
-        merged = pd.merge(
-            dfs[0],
-            dfs[1],
-            on=merge_col,
-            how="inner"
-        )
+        merged = _merge_all_frames(dfs, merge_col, how="inner")
     except Exception:
         return None, no_update
     return dcc.send_data_frame(
@@ -2603,15 +2993,15 @@ def generate_heatmap(n_clicks, contents, selected_file):
     Input("upload-data", "contents")
 )
 def store_data(contents):
-
     if contents is None:
         return None
-    dfs = parse_multiple(contents)
+    sliced = contents[:_MAX_FILES]
+    cache_key = _hash_contents(sliced)
+    dfs = parse_multiple(sliced)
     if not dfs:
         return None
-
-    return [df.to_json(date_format="iso", orient="split")
-            for df in dfs]
+    # Store only a tiny O(1) reference token in the browser instead of megabytes of JSON
+    return {"key": cache_key, "count": len(dfs)}
 @app.callback(
     [Output("download-data","data"),
      Output("download-toast","is_open", allow_duplicate=True)],
