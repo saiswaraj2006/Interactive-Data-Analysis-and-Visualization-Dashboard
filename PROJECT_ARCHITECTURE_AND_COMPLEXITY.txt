@@ -1,0 +1,330 @@
+================================================================================
+INTERACTIVE DATA ANALYSIS AND VISUALIZATION DASHBOARD
+Techniques, Algorithms, Time & Space Complexity, and Tools Used
+================================================================================
+
+PROJECT OVERVIEW
+----------------
+This project is a web-based Interactive Data Analysis and Visualization Dashboard
+that lets users upload up to 20 CSV or Excel datasets, explore KPIs and insights,
+apply safe structured filters, generate interactive visualizations, compare
+multiple datasets, merge datasets on a shared key, and export reports/CSVs.
+
+
+================================================================================
+1. TOOLS, LANGUAGES, AND TECHNOLOGIES USED
+================================================================================
+
+Languages
+---------
+- Python (3.11+ / 3.13)   : Backend logic, data processing, UI layout & callbacks
+- CSS3 (assets/custom.css) : Design system, layout grid, responsive styles,
+                             animations, and Plotly modebar theming
+- HTML5 / JavaScript/React : Auto-generated under the hood by Dash (plus a
+                             minimal self-contained HTML login page in app.py)
+
+Core Frameworks & Libraries (requirements.txt)
+----------------------------------------------
+- Dash (>=4.4.1, <5.0)
+    * dash.Dash, html, dcc, dash_table, Input, Output, State, no_update,
+      ALL (pattern-matching callbacks), callback_context
+    * Built on top of Flask and React; provides server-side Python callbacks
+      and reactive UI updates without writing custom JavaScript.
+- Dash Bootstrap Components (>=1.6.0, <3.0)
+    * Responsive grid (Row/Col), Card, CardHeader, CardBody, Button, Alert,
+      Progress, RadioItems, Checklist, Toast, and Bootstrap CSS theme.
+- Pandas (>=2.2.0, <4.0)
+    * DataFrame parsing (read_csv, read_excel), vectorized filtering,
+      aggregation (groupby), correlation matrices, IQR quantiles, duplicate
+      detection, multi-file hash joins (merge), and CSV export.
+- Plotly / Plotly Express (>=5.20.0, <7.0)
+    * Interactive charts: Bar, Histogram, Scatter, Box, Line, Donut (Pie),
+      Horizontal Missing Values Bar, and Diverging Correlation Heatmap.
+    * Supports both SVG and GPU-accelerated WebGL rendering.
+- OpenPyXL (>=3.1.0, <4.0)
+    * Engine for reading modern Excel (.xlsx) files.
+- xlrd (>=2.0.1, <3.0)
+    * Engine for reading legacy Excel (.xls) files.
+- Gunicorn (>=22.0.0, <24.0)
+    * Production WSGI HTTP server configured via Procfile:
+      gunicorn app:server --bind 0.0.0.0:$PORT --workers 1 --threads 4 --timeout 120
+
+Bundled Backend & Security Libraries (via Dash / Python Standard Library)
+-------------------------------------------------------------------------
+- Flask & Werkzeug
+    * Underlying WSGI app (server = app.server), HTTP routes (/health, /login,
+      /logout), encrypted session cookies, before/after request hooks, and
+      salted password hashing (generate_password_hash / check_password_hash
+      using scrypt/pbkdf2).
+- Python Standard Library Modules
+    * collections.OrderedDict : O(1) LRU cache implementation
+    * threading.Lock          : Thread-safety for shared caches & rate limiter
+    * hashlib.blake2b         : Fast O(1)-sampled content hashing for cache keys
+    * secrets & hmac          : Cryptographic session/CSRF tokens and
+                                constant-time token comparison (compare_digest)
+    * itertools.combinations  : Unique column-pair generation for correlations
+    * base64, io              : In-memory decoding of uploaded files (no disk I/O)
+    * re                      : Filename sanitization for safe exports
+    * logging, os, json, time, datetime, html
+
+Design & Typography
+-------------------
+- Google Fonts (Inter 400/500/600/700)
+- Edward Tufte & Stephen Few data visualization principles (high data-ink ratio,
+  direct labels, zero baselines, pre-attentive leader highlighting, sorted bars,
+  minimal gridlines, unified hover tooltips)
+- Okabe-Ito colorblind-safe qualitative palette & centered diverging RdBu scale
+
+Deployment & Version Control Files
+----------------------------------
+- app.py            : Main application, layout, security, caching & callbacks
+- assets/custom.css : Light SaaS design system & animations
+- requirements.txt  : Pinned compatible dependency ranges
+- Procfile          : Gunicorn process definition for cloud hosting
+- .env.example      : Template for server, auth, and security environment vars
+- .gitignore        : Excludes __pycache__, .venv, .env, IDE, and log artifacts
+- README.md         : Project overview, setup, and usage documentation
+
+
+================================================================================
+2. TECHNIQUES & ALGORITHMS FOR BEST TIME AND SPACE COMPLEXITY
+================================================================================
+
+Notation:
+  K  = number of uploaded datasets (max _MAX_FILES = 20)
+  N  = number of rows in a dataset (N_i for dataset i)
+  M  = number of columns in a dataset (M_i for dataset i)
+  P  = number of numeric columns
+  C  = cache capacity (_MAX_CACHE_ENTRIES = 6 upload sets,
+                       _MAX_STATS_ENTRIES = 40 dataset stat records)
+
+--------------------------------------------------------------------------------
+A. Byte-Budgeted Thread-Safe O(1) LRU Cache with Cascading Eviction
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Uses collections.OrderedDict (doubly-linked list + hash map) guarded by
+    threading.Lock across _DF_CACHE, _STATS_CACHE, and _CORR_CACHE.
+  - Enforces BOTH an entry cap (_MAX_CACHE_ENTRIES = 6) AND a real byte budget
+    (_MAX_CACHE_BYTES = 256 MB, configurable via MAX_CACHE_MB env var).
+  - Single upload sets larger than MAX_CACHE_MB are served without caching so
+    one oversized upload never evicts smaller active sessions or causes OOM.
+  - Cache expiration (TTL): every _DF_CACHE entry stores expires_at based on
+    CACHE_TTL_SECONDS (default 1800s / 30 min) with sliding refresh on hit,
+    lazy expiration in _df_cache_get(), and opportunistic sweeping on insert.
+  - Concurrent requests: protected by threading.RLock() with minimal hold
+    times (parsing/correlation work always runs outside the lock), and cached
+    DataFrames are never mutated in place.
+  - Per-user data isolation: every cache key is scoped to (owner_id, digest)
+    via _get_owner_id() (session auth_user when logged in, cryptographically
+    random anon token otherwise). User A can never read User B's cached data
+    even if they upload identical files or replay a dcc.Store token.
+  - Cache cleanup after logout: /logout invokes _clear_owner_cache(owner_id)
+    before session.clear() to immediately free all DataFrames, stats & corrs.
+  - Cache miss handling: _load_with_key() gracefully re-hydrates from
+    fallback_contents when supplied (or returns clean empty states) if an
+    entry expired, was evicted under memory pressure, or the server restarted.
+  - Cascading eviction (_evict_dependents): whenever a _DF_CACHE entry is
+    evicted or replaced, its linked (key, idx) entries in _STATS_CACHE and
+    _CORR_CACHE are immediately deleted to eliminate orphan memory leaks.
+  - On cache hit: dictionary lookup + move_to_end(key) -> O(1) time.
+  - On cache eviction: popitem(last=False) -> O(1) time.
+
+Complexity:
+  - Time  : O(1) average on cache hit; O(sum N_i * M_i) only on cold upload
+  - Space : Strictly bounded to <= MAX_CACHE_MB (default 256 MB) + <= 40 stat
+            and correlation bundles
+
+--------------------------------------------------------------------------------
+B. Reference-Token dcc.Store Pattern (Eliminating Browser/Network Bloat)
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Instead of serializing up to 20 DataFrames to JSON and sending megabytes
+    back and forth to the browser via dcc.Store(id="stored-data"), store_data()
+    stores only a lightweight token: {"key": cache_key, "count": len(dfs)}.
+  - Callbacks resolve the token directly from server memory via _load_with_key().
+  - Raw decoded bytes are freed immediately (del decoded) after parsing.
+  - Procfile runs Gunicorn with --workers 1 --threads 4 so all request threads
+    share the in-memory cache with zero cross-worker cache misses.
+
+Complexity:
+  - Browser / Network Payload Space : O(1) (~60 bytes), down from O(sum N_i * M_i)
+  - Lookup Time                     : O(1)
+
+--------------------------------------------------------------------------------
+C. Full-Content Length-Prefixed BLAKE2b Hashing (_hash_contents)
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Uses hashlib.blake2b(digest_size=16) (~1 GB/s in C) over the FULL payload
+    of every file, eliminating the blind spot of head/tail-only sampling
+    (edits anywhere in the middle of a file now correctly invalidate the cache).
+  - Frames every item with item count + exact byte length ("count:K|len:data|")
+    to guarantee zero boundary collisions (e.g., ["ab","c"] vs. ["a","bc"]).
+
+Complexity:
+  - Time  : O(total payload bytes) at native C speed (~1 GB/s)
+  - Space : O(1) (16-byte / 32-hex-char digest)
+
+--------------------------------------------------------------------------------
+D. Single-Pass Dataset Comparison (_compute_dataset_metrics)
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Computes Rows, Columns, Missing Values, Missing %, Duplicate Rows,
+    Duplicate %, and shallow Memory (MB) in a single pass per dataset using
+    vectorized Pandas C/NumPy operations.
+  - Uses memory_usage(deep=False) instead of slow deep object scanning.
+  - Avoids pairwise O(K^2) comparisons when up to 20 datasets are uploaded.
+
+Complexity:
+  - Time  : O(sum N_i * M_i) total (linear in total data size)
+  - Space : O(K) summary table (at most 20 rows)
+
+--------------------------------------------------------------------------------
+E. Smallest-First Hash-Set Column Intersection (_intersect_columns)
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Converts each dataset's column index to a Python set (hash table).
+  - Sorts sets by cardinality (smallest first) so Python's set.intersection()
+    iterates over the minimum number of column names and performs O(1) hash
+    lookups against the remaining datasets.
+  - Used by both Common Columns and Merge Column detection across 2..20 files.
+
+Complexity:
+  - Time  : O(sum M_i + min(M_i) * K + |common| * log |common|)
+  - Space : O(min M_i) for the result (O(sum M_i) for temporary sets)
+
+--------------------------------------------------------------------------------
+F. Dictionary-Counter Filename Disambiguation (_disambiguate_names)
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Single linear pass over filenames using a dict frequency counter so
+    duplicate names (e.g., two uploads both named "data.csv") become
+    "data.csv", "data.csv (2)", etc., preventing overwrites in tables/dropdowns.
+
+Complexity:
+  - Time  : O(K)
+  - Space : O(K)
+
+--------------------------------------------------------------------------------
+G. Optimized Multi-File Hash-Join Merge (_merge_all_frames)
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Smallest-first join ordering for inner joins minimizes intermediate table
+    size and reduces memory churn across 2..20 datasets.
+  - Safe join-key dtype alignment (converts mismatched numeric/string keys to
+    string on copies without mutating cached DataFrames).
+  - Pre-merge cardinality & row-explosion guard (_MAX_MERGED_ROWS = 500,000,
+    configurable via MAX_MERGED_ROWS env var) aborts dangerous many-to-many
+    Cartesian blowups before exhausting RAM.
+  - Deterministic collision-free column renaming (_f2, _f3, ...) prevents
+    Pandas DuplicateError / silent suffix clashes across 3+ merged files.
+
+Complexity:
+  - Time  : O(K log K + sum N_i) average case (bounded by _MAX_MERGED_ROWS)
+  - Space : Strictly bounded to <= _MAX_MERGED_ROWS output rows
+
+--------------------------------------------------------------------------------
+H. Safe Vectorized Structured Filtering (apply_structured_filter)
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Completely replaces unsafe/slow string parsing (eval / df.query) with
+    direct vectorized NumPy/Pandas boolean masks (==, !=, >, >=, <, <=,
+    str.contains with regex=False, startswith, isna, notna).
+  - Executes at compiled C speed inside NumPy/Pandas and prevents code injection.
+
+Complexity:
+  - Time  : O(N) per filter operation
+  - Space : O(N) boolean mask + filtered view
+
+--------------------------------------------------------------------------------
+I. Bounded Visualization & GPU-Accelerated Rendering
+--------------------------------------------------------------------------------
+Techniques:
+  1. Adaptive WebGL Rendering (_WEBGL_THRESHOLD = 2,000 rows):
+     - Scatter and Line charts automatically switch from SVG (DOM nodes) to
+       WebGL GPU rendering above 2,000 rows for smooth 60 FPS interaction.
+  2. Sampling / Striding Cap (_MAX_SCATTER_POINTS = 50,000 rows):
+     - Scatter plots randomly sample (fixed seed 42) and Line charts stride
+       evenly when rows exceed 50,000, bounding browser GPU/memory usage.
+  3. Unified Memoized Correlation Analysis (_get_corr_bundle / _CORR_CACHE):
+     - Computed ONCE per dataset and shared by Strong Correlations, Top
+       Correlations, and the Correlation Heatmap (instead of 3 redundant scans).
+     - Filters out zero-variance (constant) and all-NaN numeric columns BEFORE
+       selecting columns, eliminating wasted slots and NaN noise.
+     - Selects up to 20 highest-variance active numeric columns (replacing
+       the old blind first-15 iloc[:, :15] slice).
+     - Uses itertools.combinations (upper triangle only) and sorts once for
+       all downstream views; transparently displays dropped constant counts.
+  4. Category Rollup / Top-N Caps:
+     - Donut chart rolls categories beyond top 7 into "Other".
+     - Bar chart aggregates via groupby().sum() and caps at top 15 sorted bars.
+  6. Table Pagination & Preview Limits:
+     - DataTable preview displays head(5); duplicate rows table caps rendered
+       rows at head(20) while still reporting the exact total duplicate count.
+  7. Plot uirevision & no_update:
+     - Plotly uirevision preserves user zoom/pan state across updates.
+     - Dash callback_context + no_update avoids resetting dropdowns/checklists
+       when unrelated inputs change.
+  8. Non-Hijacking Chart Interaction:
+     - scrollZoom is disabled so mouse-wheel scrolling stays smooth over charts.
+     - Unified hover modes (x unified / y unified) prevent overlapping tooltips.
+
+Complexity:
+  - Heatmap correlation   : O(N * min(P_active, 20)^2) once, then O(1) cached
+  - Strong / Top corr     : O(1) cache hit (reuses _get_corr_bundle pairs)
+  - Scatter / Line render : O(min(N, 50,000)) time & browser memory
+  - Bar aggregation       : O(N + G log G) time (G = unique categories, top 15 shown)
+  - Donut rollup          : O(N + G log G) time (top 7 + "Other" shown)
+  - Duplicate preview     : O(N * M) detection, O(20 * M) DOM render space
+
+--------------------------------------------------------------------------------
+J. Outlier Detection (IQR Method) & Missing Values Analysis
+--------------------------------------------------------------------------------
+Technique / Algorithm:
+  - Uses vectorized Tukey Interquartile Range (Q1 = 25th pct, Q3 = 75th pct,
+    IQR = Q3 - Q1, bounds = [Q1 - 1.5*IQR, Q3 + 1.5*IQR]).
+  - Missing values chart sorts columns once and encodes severity semantically
+    (Red >= 20%, Amber 5-20%, Slate < 5%) with direct labels.
+
+Complexity:
+  - Time  : O(P * N log N) worst case for quantiles; O(M log M) for bar sort
+  - Space : O(N) temporary series mask
+
+--------------------------------------------------------------------------------
+K. Security & Auth Performance (Constant-Time Checks & In-Memory Limiter)
+--------------------------------------------------------------------------------
+Techniques:
+  - Password verification uses salted scrypt/pbkdf2 hashing (Werkzeug).
+  - CSRF token verification uses hmac.compare_digest() (constant-time O(L)
+    comparison to resist timing side-channel attacks).
+  - Login brute-force protection uses a thread-safe in-memory dict keyed by IP
+    with automatic expiration after 5 minutes (_LOCKOUT_SECONDS = 300).
+  - HttpOnly, SameSite=Lax, and optional Secure session cookies + standard
+    security headers (nosniff, DENY framing, Referrer-Policy, Permissions-Policy).
+  - Request size limit enforced via MAX_CONTENT_LENGTH (default 100 MB).
+
+Complexity:
+  - Auth & rate-limit check : O(1) dictionary lookup per request
+
+
+================================================================================
+3. SUMMARY COMPLEXITY TABLE
+================================================================================
+
+Operation                     | Time Complexity          | Space Complexity
+------------------------------|--------------------------|-------------------------
+Upload cache hit              | O(1)                     | <= MAX_CACHE_MB (256 MB)
+dcc.Store browser payload     | O(1)                     | ~60 bytes
+Content hashing (full)        | O(total bytes) ~1 GB/s   | O(1) (16-byte digest)
+Memoized stats / corr hit     | O(1)                     | Cascade-evicted with DF
+Compare up to 20 files        | O(sum N_i * M_i)         | O(K) summary table
+Common columns (2..20 files)  | O(sum M_i)               | O(min M_i)
+Filename disambiguation       | O(K)                     | O(K)
+Multi-file inner merge        | O(K log K + sum N_i) avg | <= 500k rows guard
+Structured row filter         | O(N) vectorized          | O(N)
+Correlation bundle (unified)  | O(N * min(P_act, 20)^2)  | O(min(P_act, 20)^2)
+Scatter / Line chart render   | O(min(N, 50,000)) WebGL  | Bounded GPU buffer
+CSRF & rate-limit check       | O(1)                     | O(active IPs)
+
+================================================================================
+END OF DOCUMENT
+================================================================================

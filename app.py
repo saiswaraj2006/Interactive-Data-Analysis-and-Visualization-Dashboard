@@ -15,7 +15,7 @@ import json
 import re
 from collections import OrderedDict
 from datetime import datetime, timedelta
-from flask import session, request, redirect, Response, jsonify
+from flask import session, request, redirect, Response, jsonify, has_request_context
 from werkzeug.security import generate_password_hash, check_password_hash
 import dash_bootstrap_components as dbc
 from dash import dash_table
@@ -260,10 +260,12 @@ def login_route():
 
 @server.route("/logout", methods=["GET", "POST"])
 def logout_route():
+    owner_id = _get_owner_id()
     user = session.get("auth_user")
+    _clear_owner_cache(owner_id)
     session.clear()
     if user:
-        logger.info("User '%s' signed out", user)
+        logger.info("User '%s' signed out and cache cleared", user)
     return redirect("/login" if AUTH_ENABLED else "/")
 
 
@@ -335,14 +337,20 @@ GRAPH_CONFIG = {
     "modeBarButtonsToRemove": ["lasso2d", "select2d"],
 }
 
-# Thread-safe O(1) LRU cache for parsed uploads & per-dataset memoized stats.
+# Thread-safe O(1) byte-budgeted, TTL-expiring, per-user-isolated LRU cache.
 # dcc.Store holds only a tiny ~60-byte token instead of megabytes of JSON.
-_CACHE_LOCK = threading.Lock()
-_DF_CACHE = OrderedDict()
-_STATS_CACHE = OrderedDict()
+_CACHE_LOCK = threading.RLock()
+_DF_CACHE = OrderedDict()       # (owner_id, content_hash) -> {"dfs": list, "bytes": int, "expires_at": float}
+_DF_CACHE_BYTES = 0
+_STATS_CACHE = OrderedDict()    # (cache_key, idx) -> stats dict
+_CORR_CACHE = OrderedDict()     # (cache_key, idx) -> corr_bundle dict
 _MAX_CACHE_ENTRIES = 6
+_MAX_CACHE_BYTES = int(os.getenv("MAX_CACHE_MB", "256")) * 1024 * 1024
+_CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "1800"))
 _MAX_STATS_ENTRIES = 40
+_MAX_CORR_ENTRIES = 40
 _MAX_FILES = 20
+_MAX_MERGED_ROWS = int(os.getenv("MAX_MERGED_ROWS", "500000"))
 _WEBGL_THRESHOLD = 2000
 _MAX_SCATTER_POINTS = 50000
 _MAX_HEATMAP_COLS = 20
@@ -392,34 +400,185 @@ def _compute_dataset_metrics(frame, name):
 
 
 def _merge_all_frames(dfs, merge_col, how="inner"):
-    """Sequential hash-join across 2..20 DataFrames in O(sum N_i) average time."""
-    merged = dfs[0]
-    for i, right in enumerate(dfs[1:], start=2):
-        # Avoid column collisions across 3+ merged files
-        merged = pd.merge(
-            merged,
-            right,
-            on=merge_col,
-            how=how,
-            suffixes=("", f"_f{i}"),
-        )
+    """Optimized multi-file hash-join across 2..20 DataFrames:
+    - Smallest-first ordering for inner joins to shrink intermediate tables
+    - Safe join-key dtype alignment (never mutates cached DataFrames)
+    - Row-explosion guard (_MAX_MERGED_ROWS) against Cartesian blowups
+    - Unique collision-free column suffixes across all merged files
+    """
+    if len(dfs) < 2:
+        return dfs[0].copy() if dfs else pd.DataFrame()
+
+    # Check if any join keys have mismatched dtype families (e.g., int64 vs object)
+    key_dtypes = [str(d[merge_col].dtype) for d in dfs]
+    needs_str_align = len(set(key_dtypes)) > 1 and any(
+        not pd.api.types.is_numeric_dtype(d[merge_col]) for d in dfs
+    )
+
+    ordered = list(dfs)
+    if how == "inner":
+        ordered.sort(key=len)
+
+    def _prep_key(frame):
+        if needs_str_align:
+            out = frame.copy()
+            out[merge_col] = out[merge_col].astype(str)
+            return out
+        return frame
+
+    merged = _prep_key(ordered[0])
+    seen_cols = set(merged.columns)
+    for i, raw_right in enumerate(ordered[1:], start=2):
+        right = _prep_key(raw_right)
+        # Rename overlapping non-key columns deterministically to avoid Pandas suffix clashes
+        rename_map = {}
+        for col in right.columns:
+            if col != merge_col and col in seen_cols:
+                candidate = f"{col}_f{i}"
+                counter = i
+                while candidate in seen_cols or candidate in right.columns:
+                    counter += 1
+                    candidate = f"{col}_f{counter}"
+                rename_map[col] = candidate
+        if rename_map:
+            right = right.rename(columns=rename_map)
+
+        # Estimate worst-case explosion when both sides have duplicate keys
+        left_dups = merged[merge_col].duplicated().any() if len(merged) else False
+        right_dups = right[merge_col].duplicated().any() if len(right) else False
+        if left_dups and right_dups:
+            left_max = int(merged[merge_col].value_counts().max()) if len(merged) else 0
+            right_max = int(right[merge_col].value_counts().max()) if len(right) else 0
+            if left_max * right_max > _MAX_MERGED_ROWS:
+                raise ValueError(
+                    f"Merge aborted to prevent memory explosion (duplicate key cardinality could exceed {_MAX_MERGED_ROWS:,} rows)."
+                )
+
+        merged = pd.merge(merged, right, on=merge_col, how=how)
+        if len(merged) > _MAX_MERGED_ROWS:
+            raise ValueError(
+                f"Merged dataset exceeded safety limit of {_MAX_MERGED_ROWS:,} rows."
+            )
+        seen_cols.update(merged.columns)
     return merged
 
 
-def _cache_get(cache, key):
-    with _CACHE_LOCK:
-        value = cache.get(key)
-        if value is not None:
-            cache.move_to_end(key)
-        return value
+def _estimate_dfs_bytes(dfs):
+    total = 0
+    for df in dfs:
+        if df is not None and not df.empty:
+            total += int(df.memory_usage(deep=False).sum())
+    return total
 
 
-def _cache_set(cache, key, value):
+def _get_owner_id():
+    """Return a stable, isolated cache namespace for the current user/session.
+    Prevents User A from ever reading User B's cached datasets or stats.
+    """
+    if not has_request_context():
+        return "local"
+    auth_user = session.get("auth_user")
+    if auth_user:
+        return f"user:{auth_user}"
+    owner = session.get("_owner_id")
+    if not owner:
+        owner = f"anon:{secrets.token_urlsafe(16)}"
+        session["_owner_id"] = owner
+    return owner
+
+
+def _make_cache_key(content_hash):
+    return (_get_owner_id(), content_hash)
+
+
+def _evict_dependents(cache_key):
+    """Cascade-evict stats & correlation caches linked to a removed upload set."""
+    for target in (_STATS_CACHE, _CORR_CACHE):
+        stale = [k for k in target if isinstance(k, tuple) and k[0] == cache_key]
+        for k in stale:
+            target.pop(k, None)
+
+
+def _sweep_expired_locked(now):
+    """Remove all TTL-expired entries (must be called while holding _CACHE_LOCK)."""
+    global _DF_CACHE_BYTES
+    expired_keys = [k for k, entry in _DF_CACHE.items() if entry["expires_at"] <= now]
+    for k in expired_keys:
+        entry = _DF_CACHE.pop(k, None)
+        if entry is not None:
+            _DF_CACHE_BYTES -= entry["bytes"]
+            _evict_dependents(k)
+
+
+def _clear_owner_cache(owner_id):
+    """Immediately delete all cached DataFrames, stats & correlations for a user (e.g., on logout)."""
+    global _DF_CACHE_BYTES
+    if not owner_id:
+        return
     with _CACHE_LOCK:
-        cache[key] = value
-        cache.move_to_end(key)
-        while len(cache) > _MAX_CACHE_ENTRIES:
-            cache.popitem(last=False)
+        stale_keys = [k for k in _DF_CACHE if isinstance(k, tuple) and k[0] == owner_id]
+        for k in stale_keys:
+            entry = _DF_CACHE.pop(k, None)
+            if entry is not None:
+                _DF_CACHE_BYTES -= entry["bytes"]
+            _evict_dependents(k)
+        # Defensive sweep in case any dependent entries remain
+        for target in (_STATS_CACHE, _CORR_CACHE):
+            orphan = [k for k in target if isinstance(k, tuple) and isinstance(k[0], tuple) and k[0][0] == owner_id]
+            for k in orphan:
+                target.pop(k, None)
+
+
+def _df_cache_get(key):
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        entry = _DF_CACHE.get(key)
+        if entry is None:
+            return None
+        if entry["expires_at"] <= now:
+            global _DF_CACHE_BYTES
+            _DF_CACHE.pop(key, None)
+            _DF_CACHE_BYTES -= entry["bytes"]
+            _evict_dependents(key)
+            return None
+        # Sliding TTL refresh on active access
+        entry["expires_at"] = now + _CACHE_TTL_SECONDS
+        _DF_CACHE.move_to_end(key)
+        return entry["dfs"]
+
+
+def _df_cache_set(key, dfs):
+    global _DF_CACHE_BYTES
+    size_bytes = _estimate_dfs_bytes(dfs)
+    # Skip caching single upload sets larger than the total budget
+    if size_bytes > _MAX_CACHE_BYTES:
+        logger.warning(
+            "Upload set (%.1f MB) exceeds MAX_CACHE_MB (%.1f MB); serving without caching.",
+            size_bytes / (1024 * 1024),
+            _MAX_CACHE_BYTES / (1024 * 1024),
+        )
+        return
+
+    now = time.monotonic()
+    with _CACHE_LOCK:
+        _sweep_expired_locked(now)
+        old = _DF_CACHE.pop(key, None)
+        if old is not None:
+            _DF_CACHE_BYTES -= old["bytes"]
+            _evict_dependents(key)
+
+        _DF_CACHE[key] = {
+            "dfs": dfs,
+            "bytes": size_bytes,
+            "expires_at": now + _CACHE_TTL_SECONDS,
+        }
+        _DF_CACHE_BYTES += size_bytes
+        _DF_CACHE.move_to_end(key)
+
+        while _DF_CACHE and (len(_DF_CACHE) > _MAX_CACHE_ENTRIES or _DF_CACHE_BYTES > _MAX_CACHE_BYTES):
+            evicted_key, evicted_entry = _DF_CACHE.popitem(last=False)
+            _DF_CACHE_BYTES -= evicted_entry["bytes"]
+            _evict_dependents(evicted_key)
 
 
 def _get_dataset_stats(cache_key, idx, df):
@@ -467,18 +626,81 @@ def _get_dataset_stats(cache_key, idx, df):
     return stats
 
 
-def _hash_contents(items):
-    h = hashlib.blake2b(digest_size=16)
-    for item in items:
-        s = item if isinstance(item, str) else str(item)
-        h.update(str(len(s)).encode("ascii"))
-        h.update(b":")
-        # Sample head/tail/length for very large payloads to keep hashing O(1) for big CSVs
-        if len(s) > 65536:
-            h.update(s[:32768].encode("utf-8", errors="ignore"))
-            h.update(s[-32768:].encode("utf-8", errors="ignore"))
+def _get_corr_bundle(cache_key, idx, df):
+    """Compute & memoize correlation matrix + sorted pairs once per dataset.
+    - Drops zero-variance / all-NaN columns first (eliminates NaN pairs)
+    - Selects top-variance numeric columns up to _MAX_HEATMAP_COLS (never blind first-N)
+    - Shared across Strong Correlations, Top Correlations, and Correlation Heatmap
+    """
+    corr_key = (cache_key, idx) if cache_key else None
+    if corr_key is not None:
+        with _CACHE_LOCK:
+            cached = _CORR_CACHE.get(corr_key)
+            if cached is not None:
+                _CORR_CACHE.move_to_end(corr_key)
+                return cached
+
+    numeric_df = df.select_dtypes(include="number")
+    total_numeric = numeric_df.shape[1]
+    if total_numeric < 2:
+        bundle = {
+            "corr": pd.DataFrame(),
+            "pairs": [],
+            "total_numeric": total_numeric,
+            "active_numeric": total_numeric,
+            "dropped_constant": 0,
+            "capped": False,
+        }
+    else:
+        variances = numeric_df.var(numeric_only=True)
+        active_vars = variances[(variances.notna()) & (variances > 0)]
+        dropped_constant = total_numeric - len(active_vars)
+        capped = len(active_vars) > _MAX_HEATMAP_COLS
+        if capped:
+            selected_cols = active_vars.sort_values(ascending=False).head(_MAX_HEATMAP_COLS).index
         else:
-            h.update(s.encode("utf-8", errors="ignore"))
+            selected_cols = active_vars.index
+
+        if len(selected_cols) < 2:
+            corr = pd.DataFrame()
+            pairs = []
+        else:
+            corr = numeric_df[selected_cols].corr()
+            pairs = [
+                (col1, col2, float(corr.loc[col1, col2]))
+                for col1, col2 in combinations(corr.columns, 2)
+                if pd.notna(corr.loc[col1, col2])
+            ]
+            pairs.sort(key=lambda x: abs(x[2]), reverse=True)
+
+        bundle = {
+            "corr": corr,
+            "pairs": pairs,
+            "total_numeric": total_numeric,
+            "active_numeric": len(active_vars),
+            "dropped_constant": dropped_constant,
+            "capped": capped,
+        }
+
+    if corr_key is not None:
+        with _CACHE_LOCK:
+            _CORR_CACHE[corr_key] = bundle
+            _CORR_CACHE.move_to_end(corr_key)
+            while len(_CORR_CACHE) > _MAX_CORR_ENTRIES:
+                _CORR_CACHE.popitem(last=False)
+    return bundle
+
+
+def _hash_contents(items):
+    """Collision-resistant full-content blake2b digest with length-prefixed framing.
+    Blake2b runs at ~1 GB/s in C, catching edits anywhere in a file (not just head/tail).
+    """
+    h = hashlib.blake2b(digest_size=16)
+    h.update(f"count:{len(items)}|".encode("ascii"))
+    for item in items:
+        raw = item.encode("utf-8", errors="ignore") if isinstance(item, str) else str(item).encode("utf-8", errors="ignore")
+        h.update(f"{len(raw)}:".encode("ascii"))
+        h.update(raw)
         h.update(b"|")
     return h.hexdigest()
 
@@ -1332,8 +1554,8 @@ def parse_multiple(contents_list):
     if not contents_list:
         return []
     sliced = contents_list[:_MAX_FILES]
-    cache_key = _hash_contents(sliced)
-    cached = _cache_get(_DF_CACHE, cache_key)
+    cache_key = _make_cache_key(_hash_contents(sliced))
+    cached = _df_cache_get(cache_key)
     if cached is not None:
         return cached
 
@@ -1363,18 +1585,33 @@ def parse_multiple(contents_list):
         del decoded
         dfs.append(df)
 
-    _cache_set(_DF_CACHE, cache_key, dfs)
+    _df_cache_set(cache_key, dfs)
     return dfs
 
 
-def _load_with_key(stored_data):
-    """Resolve stored token dict or legacy JSON list in O(1) without browser bloat."""
+def _load_with_key(stored_data, fallback_contents=None):
+    """Resolve user-scoped token from LRU cache in O(1), with graceful miss recovery.
+    If the entry expired (TTL), was evicted, or the server restarted, transparently
+    re-parses fallback_contents when supplied.
+    """
     if not stored_data:
+        if fallback_contents:
+            sliced = fallback_contents[:_MAX_FILES]
+            key = _make_cache_key(_hash_contents(sliced))
+            return key, parse_multiple(sliced)
         return None, []
     if isinstance(stored_data, dict) and "key" in stored_data:
-        key = stored_data["key"]
-        dfs = _cache_get(_DF_CACHE, key)
-        return key, (dfs if dfs is not None else [])
+        content_hash = stored_data["key"]
+        key = _make_cache_key(content_hash)
+        dfs = _df_cache_get(key)
+        if dfs is not None:
+            return key, dfs
+        if fallback_contents:
+            logger.info("Cache miss for session entry; re-hydrating from uploaded contents.")
+            dfs = parse_multiple(fallback_contents)
+            return _make_cache_key(_hash_contents(fallback_contents[:_MAX_FILES])), dfs
+        logger.debug("Cache miss with no fallback contents available.")
+        return key, []
     if isinstance(stored_data, list):
         dfs = [
             pd.read_json(io.StringIO(data), orient="split")
@@ -1660,39 +1897,22 @@ def update_merge_columns(contents):
     prevent_initial_call=True
 )
 def strong_correlations(selected_file, stored_data):
-    dfs = load_stored_data(stored_data)
+    cache_key, dfs = _load_with_key(stored_data)
     if not dfs:
         return ""
     idx = selected_file if selected_file is not None else 0
-
     if idx >= len(dfs):
         idx = 0
 
-    df = dfs[idx]
-
-    numeric_df = df.select_dtypes(include="number")
-
-    if numeric_df.shape[1] < 2:
+    bundle = _get_corr_bundle(cache_key, idx, dfs[idx])
+    if bundle["total_numeric"] < 2:
         return ""
-
-    # Limit columns for performance
-    limited = False
-    if numeric_df.shape[1] > 15:
-        numeric_df = numeric_df.iloc[:, :15]
-        limited = True
-
-    corr = numeric_df.corr()
-    if corr.empty:
+    if bundle["corr"].empty:
         return dbc.Alert(
-            "No numeric columns found.",
-            color="warning"
+            "No valid active numeric columns found (all constant or empty).",
+            color="info"
         )
-    pairs = [
-        (col1, col2, float(corr.loc[col1, col2]))
-        for col1, col2 in combinations(corr.columns, 2)
-        if pd.notna(corr.loc[col1, col2]) and abs(corr.loc[col1, col2]) >= 0.75
-    ]
-    pairs.sort(key=lambda x: abs(x[2]), reverse=True)
+    pairs = [p for p in bundle["pairs"] if abs(p[2]) >= 0.75]
     if not pairs:
         return dbc.Card(
             className="sa-surface sa-info-card",
@@ -1731,11 +1951,16 @@ def strong_correlations(selected_file, stored_data):
         )
         for col1, col2, val in pairs[:6]
     ]
+    notes = []
+    if bundle["capped"]:
+        notes.append(f"top {_MAX_HEATMAP_COLS} highest-variance of {bundle['active_numeric']} active numeric columns")
+    if bundle["dropped_constant"]:
+        notes.append(f"excluded {bundle['dropped_constant']} constant/empty column(s)")
     body_children = []
-    if limited:
+    if notes:
         body_children.append(
             html.Small(
-                "Showing correlation analysis for first 15 numeric columns for speed.",
+                "Analysis uses " + "; ".join(notes) + ".",
                 className="sa-helper-text d-block mb-2",
             )
         )
@@ -1935,55 +2160,22 @@ def outlier_report(selected_file, stored_data):
     prevent_initial_call=True
 )
 def top_correlations(selected_file, stored_data):
-
-    dfs = load_stored_data(stored_data)
-
+    cache_key, dfs = _load_with_key(stored_data)
     if not dfs:
         return ""
-
     idx = selected_file if selected_file is not None else 0
-
     if idx >= len(dfs):
         idx = 0
 
-    df = dfs[idx]
-
-    numeric_df = df.select_dtypes(include="number")
-
-    if numeric_df.shape[1] < 2:
+    bundle = _get_corr_bundle(cache_key, idx, dfs[idx])
+    if bundle["total_numeric"] < 2:
         return ""
-
-    limited = False
-
-    if numeric_df.shape[1] > 15:
-        numeric_df = numeric_df.iloc[:, :15]
-        limited = True
-
-
-    corr = numeric_df.corr()
-
-    if corr.empty:
-        return dbc.Alert(
-            "No numeric columns found",
-            color="warning"
-        )
-
-    pairs = [
-        (col1, col2, corr.loc[col1, col2])
-        for col1, col2 in combinations(corr.columns, 2)
-        if pd.notna(corr.loc[col1, col2])
-    ]
-
+    pairs = bundle["pairs"]
     if not pairs:
         return dbc.Alert(
-            "No valid correlations found.",
+            "No valid correlations found (constant or empty columns excluded).",
             color="info"
         )
-
-    pairs.sort(
-        key=lambda x: abs(x[2]),
-        reverse=True
-    )
 
     top = [
         html.Div(
@@ -2012,11 +2204,16 @@ def top_correlations(selected_file, stored_data):
         )
         for c1, c2, val in pairs[:5]
     ]
+    notes = []
+    if bundle["capped"]:
+        notes.append(f"top {_MAX_HEATMAP_COLS} highest-variance of {bundle['active_numeric']} active numeric columns")
+    if bundle["dropped_constant"]:
+        notes.append(f"excluded {bundle['dropped_constant']} constant/empty column(s)")
     body_children = []
-    if limited:
+    if notes:
         body_children.append(
             html.Small(
-                "Showing correlation analysis for first 15 numeric columns for speed.",
+                "Analysis uses " + "; ".join(notes) + ".",
                 className="sa-helper-text d-block mb-2",
             )
         )
@@ -2931,28 +3128,19 @@ def download_merged_file(n_clicks, contents, merge_col):
 def generate_heatmap(n_clicks, contents, selected_file):
     if contents is None:
         return make_empty_figure("Upload a dataset with 2+ numeric columns to view correlations")
-    dfs = parse_multiple(contents)
+    sliced = contents[:_MAX_FILES]
+    cache_key = _make_cache_key(_hash_contents(sliced))
+    dfs = parse_multiple(sliced)
     if len(dfs) == 0:
         return make_empty_figure("No valid dataset found")
 
     idx = selected_file if selected_file is not None else 0
     if idx >= len(dfs):
         idx = 0
-    df = dfs[idx]
-    numeric_df = df.select_dtypes(include="number")
-    if numeric_df.shape[1] < 2:
-        return make_empty_figure("Need at least 2 numeric columns to generate a correlation heatmap")
-
-    capped = False
-    if numeric_df.shape[1] > _MAX_HEATMAP_COLS:
-        # Select highest-variance numeric columns for O(N * K^2) bounded correlation speed
-        top_cols = numeric_df.var().sort_values(ascending=False).head(_MAX_HEATMAP_COLS).index
-        numeric_df = numeric_df[top_cols]
-        capped = True
-
-    corr = numeric_df.corr()
+    bundle = _get_corr_bundle(cache_key, idx, dfs[idx])
+    corr = bundle["corr"]
     if corr.empty or corr.shape[0] < 2:
-        return make_empty_figure("Need at least 2 numeric columns to generate a correlation heatmap")
+        return make_empty_figure("Need at least 2 non-constant numeric columns to generate a correlation heatmap")
     fig = px.imshow(
         corr,
         text_auto=".2f",
@@ -2968,11 +3156,12 @@ def generate_heatmap(n_clicks, contents, selected_file):
         textfont={"size": 10.5},
         hovertemplate="<b>%{x}</b> vs <b>%{y}</b><br>Pearson r: %{z:.2f}<extra></extra>",
     )
-    sub = (
-        f"Top {_MAX_HEATMAP_COLS} highest-variance numeric columns · Blue positive · Red negative"
-        if capped
-        else "Diverging scale centered at 0 · Blue positive · Red negative"
-    )
+    sub_parts = ["Diverging scale centered at 0 · Blue positive · Red negative"]
+    if bundle["capped"]:
+        sub_parts.append(f"Top {_MAX_HEATMAP_COLS} variance of {bundle['active_numeric']} active cols")
+    if bundle["dropped_constant"]:
+        sub_parts.append(f"{bundle['dropped_constant']} constant col(s) hidden")
+    sub = " · ".join(sub_parts)
     fig = apply_tufte_style(
         fig,
         title="Correlation Matrix",
@@ -2996,12 +3185,12 @@ def store_data(contents):
     if contents is None:
         return None
     sliced = contents[:_MAX_FILES]
-    cache_key = _hash_contents(sliced)
+    content_hash = _hash_contents(sliced)
     dfs = parse_multiple(sliced)
     if not dfs:
         return None
-    # Store only a tiny O(1) reference token in the browser instead of megabytes of JSON
-    return {"key": cache_key, "count": len(dfs)}
+    # Store only a tiny O(1) content hash token in the browser; server scopes it by owner_id
+    return {"key": content_hash, "count": len(dfs)}
 @app.callback(
     [Output("download-data","data"),
      Output("download-toast","is_open", allow_duplicate=True)],
