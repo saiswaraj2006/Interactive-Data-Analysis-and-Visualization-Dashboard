@@ -344,6 +344,10 @@ _DF_CACHE = OrderedDict()       # (owner_id, content_hash) -> {"dfs": list, "byt
 _DF_CACHE_BYTES = 0
 _STATS_CACHE = OrderedDict()    # (cache_key, idx) -> stats dict
 _CORR_CACHE = OrderedDict()     # (cache_key, idx) -> corr_bundle dict
+_MERGE_CACHE = OrderedDict()    # (cache_key, merge_col, how) -> merged DataFrame or error string
+_MAX_MERGE_ENTRIES = 4
+_MERGED_CSV_CACHE = OrderedDict()  # (cache_key, merge_col) -> serialized download payload
+_MAX_MERGED_CSV_ENTRIES = 2
 _MAX_CACHE_ENTRIES = 6
 _MAX_CACHE_BYTES = int(os.getenv("MAX_CACHE_MB", "256")) * 1024 * 1024
 _CACHE_TTL_SECONDS = int(os.getenv("CACHE_TTL_SECONDS", "1800"))
@@ -492,8 +496,8 @@ def _make_cache_key(content_hash):
 
 
 def _evict_dependents(cache_key):
-    """Cascade-evict stats & correlation caches linked to a removed upload set."""
-    for target in (_STATS_CACHE, _CORR_CACHE):
+    """Cascade-evict stats, correlation & merge caches linked to a removed upload set."""
+    for target in (_STATS_CACHE, _CORR_CACHE, _MERGE_CACHE):
         stale = [k for k in target if isinstance(k, tuple) and k[0] == cache_key]
         for k in stale:
             target.pop(k, None)
@@ -523,7 +527,7 @@ def _clear_owner_cache(owner_id):
                 _DF_CACHE_BYTES -= entry["bytes"]
             _evict_dependents(k)
         # Defensive sweep in case any dependent entries remain
-        for target in (_STATS_CACHE, _CORR_CACHE):
+        for target in (_STATS_CACHE, _CORR_CACHE, _MERGE_CACHE):
             orphan = [k for k in target if isinstance(k, tuple) and isinstance(k[0], tuple) and k[0][0] == owner_id]
             for k in orphan:
                 target.pop(k, None)
@@ -624,6 +628,53 @@ def _get_dataset_stats(cache_key, idx, df):
             while len(_STATS_CACHE) > _MAX_STATS_ENTRIES:
                 _STATS_CACHE.popitem(last=False)
     return stats
+
+
+def _metrics_from_stats(st, name):
+    """O(1) comparison row built from memoized per-dataset stats."""
+    return {
+        "Dataset": name,
+        "Rows": st["rows"],
+        "Columns": st["cols"],
+        "Missing Values": st["missing_total"],
+        "Missing %": st["missing_pct"],
+        "Duplicate Rows": st["dup_total"],
+        "Duplicate %": st["dup_pct"],
+        "Memory (MB)": round(st["mem_mb"], 2),
+    }
+
+
+def _comparison_rows(cache_key, dfs, names):
+    """Each dataset is scanned at most once per upload set; repeat comparisons are O(K)."""
+    return [
+        _metrics_from_stats(_get_dataset_stats(cache_key, i, df), name)
+        for i, (df, name) in enumerate(zip(dfs, names))
+    ]
+
+
+def _get_merged(cache_key, dfs, merge_col, how="inner"):
+    """Memoize the K-way hash join so the preview and the CSV download share one computation.
+    Returns (merged_df, error_message). Failed merges are cached too, so a blocked
+    many-to-many explosion is not recomputed on every click.
+    """
+    merge_key = (cache_key, merge_col, how) if cache_key else None
+    if merge_key is not None:
+        with _CACHE_LOCK:
+            cached = _MERGE_CACHE.get(merge_key)
+            if cached is not None:
+                _MERGE_CACHE.move_to_end(merge_key)
+                return (None, cached) if isinstance(cached, str) else (cached, None)
+    try:
+        result, error = _merge_all_frames(dfs, merge_col, how=how), None
+    except Exception as exc:
+        result, error = None, str(exc)
+    if merge_key is not None:
+        with _CACHE_LOCK:
+            _MERGE_CACHE[merge_key] = error if error else result
+            _MERGE_CACHE.move_to_end(merge_key)
+            while len(_MERGE_CACHE) > _MAX_MERGE_ENTRIES:
+                _MERGE_CACHE.popitem(last=False)
+    return result, error
 
 
 def _get_corr_bundle(cache_key, idx, df):
@@ -1550,11 +1601,11 @@ app.layout = html.Div(
         ),
     ],
 )
-def parse_multiple(contents_list):
+def parse_multiple(contents_list, content_hash=None):
     if not contents_list:
         return []
     sliced = contents_list[:_MAX_FILES]
-    cache_key = _make_cache_key(_hash_contents(sliced))
+    cache_key = _make_cache_key(content_hash or _hash_contents(sliced))
     cached = _df_cache_get(cache_key)
     if cached is not None:
         return cached
@@ -1872,14 +1923,14 @@ def dataset_insights(selected_file, stored_data):
 @app.callback(
     [Output("merge-column", "options"),
      Output("merge-column", "value")],
-    Input("upload-data", "contents"),
+    Input("stored-data", "data"),
     prevent_initial_call=True
 )
-def update_merge_columns(contents):
-    if contents is None:
+def update_merge_columns(stored_data):
+    if stored_data is None:
         return [], None
 
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
 
     if len(dfs) < 2:
         return [], None
@@ -1982,19 +2033,18 @@ def strong_correlations(selected_file, stored_data):
     [Output("download-comparison", "data"),
      Output("download-toast", "is_open", allow_duplicate=True)],
     Input("download-comparison-btn", "n_clicks"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     State("upload-data", "filename"),
     prevent_initial_call=True
 )
-def download_comparison(n_clicks, contents, filenames):
-    if contents is None or not filenames or len(filenames) < 2:
+def download_comparison(n_clicks, stored_data, filenames):
+    if stored_data is None or not filenames or len(filenames) < 2:
         return None, no_update
-    dfs = parse_multiple(contents)
+    cache_key, dfs = _load_with_key(stored_data)
     if len(dfs) < 2:
         return None, no_update
     names = _disambiguate_names(filenames[:len(dfs)])
-    rows = [_compute_dataset_metrics(df, name) for df, name in zip(dfs, names)]
-    comparison = pd.DataFrame(rows)
+    comparison = pd.DataFrame(_comparison_rows(cache_key, dfs, names))
 
     return dcc.send_data_frame(
         comparison.to_csv,
@@ -2234,19 +2284,19 @@ def top_correlations(selected_file, stored_data):
 @app.callback(
     Output("merge-output", "children"),
     Input("merge-btn", "n_clicks"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     State("merge-column", "value"),
     prevent_initial_call=True
 )
-def merge_files(n_clicks, contents, merge_col):
+def merge_files(n_clicks, stored_data, merge_col):
 
-    if contents is None:
+    if stored_data is None:
         return dbc.Alert("Upload at least 2 files first.", color="warning")
 
     if merge_col is None:
         return dbc.Alert("Select a join column above before merging.", color="info")
 
-    dfs = parse_multiple(contents)
+    cache_key, dfs = _load_with_key(stored_data)
 
     if len(dfs) < 2:
         return dbc.Alert("Please upload at least 2 datasets to merge.", color="warning")
@@ -2258,11 +2308,10 @@ def merge_files(n_clicks, contents, merge_col):
             color="warning"
         )
 
-    try:
-        merged = _merge_all_frames(dfs, merge_col, how="inner")
-    except Exception as e:
+    merged, merge_error = _get_merged(cache_key, dfs, merge_col, how="inner")
+    if merge_error:
         return dbc.Alert(
-            f"Could not merge {len(dfs)} datasets on '{merge_col}': {e}",
+            f"Could not merge {len(dfs)} datasets on '{merge_col}': {merge_error}",
             color="danger"
         )
     return dbc.Card(
@@ -2353,7 +2402,7 @@ def toggle_filter_value(filter_op):
      Output("column-select", "value"),
      Output("summary-stats","children")
      ],
-    [Input("upload-data", "contents"),
+    [Input("stored-data", "data"),
      Input("file-select","value"),
      Input("x-axis-dropdown", "value"),
      Input("y-axis-dropdown", "value"),
@@ -2365,10 +2414,10 @@ def toggle_filter_value(filter_op):
     State("upload-data","filename"),
     prevent_initial_call=True
 )
-def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_col, filter_op, filter_val, filenames):
-    if contents is None:
+def update_dashboard(stored_data, selected_file, x_col, y_col, chart_type, filter_col, filter_op, filter_val, filenames):
+    if stored_data is None:
         return [], [], [], [], make_empty_figure("Upload a dataset, choose axes and a chart type to plot"), [], [], ""
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
     if not dfs:
         return [], [], [], [], make_empty_figure("Could not read uploaded dataset"), [], [], ""
     # Decide which file to use: dropdown or card click
@@ -2716,9 +2765,9 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
             )
     ctx = callback_context
     triggered_id = ctx.triggered[0]["prop_id"].split(".")[0] if ctx.triggered else None
-    reset_columns = triggered_id in ("upload-data", "file-select")
+    reset_columns = triggered_id in ("stored-data", "file-select")
     return (
-        file_options if triggered_id == "upload-data" else no_update,
+        file_options if triggered_id == "stored-data" else no_update,
         axis_options if reset_columns else no_update,
         axis_options if reset_columns else no_update,
         axis_options if reset_columns else no_update,
@@ -2729,12 +2778,12 @@ def update_dashboard(contents, selected_file, x_col, y_col, chart_type, filter_c
     )
 @app.callback(   #show file cards
     Output("file-card", "children"),
-    Input("upload-data", "contents"),
+    Input("stored-data", "data"),
     State("upload-data", "filename")
 )
-def show_file_cards(contents, filenames):
+def show_file_cards(stored_data, filenames):
     logger.debug("Uploaded filenames: %s", filenames)
-    if contents is None:
+    if stored_data is None:
         return html.Div(
             "No datasets uploaded yet. Drop CSV or Excel files above to inspect them.",
             className="sa-empty-state",
@@ -2753,7 +2802,7 @@ def show_file_cards(contents, filenames):
                 width=12,
             )
         )
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
     display_names = _disambiguate_names(filenames[:_MAX_FILES])
     col_lg = 4 if len(display_names) > 2 else 6
     for i, name in enumerate(display_names):
@@ -2788,12 +2837,12 @@ def show_file_cards(contents, filenames):
 @app.callback(
     Output("preview-area", "children"),
     Input({"type":"preview-btn","index":ALL}, "n_clicks"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     State("upload-data", "filename"),
     prevent_initial_call=True
 )
-def show_selected_preview(n_clicks, contents, filenames):
-    if contents is None:
+def show_selected_preview(n_clicks, stored_data, filenames):
+    if stored_data is None:
         return html.Div(
             "Upload a CSV or Excel dataset to preview its rows.",
             className="sa-empty-state",
@@ -2805,7 +2854,7 @@ def show_selected_preview(n_clicks, contents, filenames):
         ctx.triggered[0]["prop_id"].split(".")[0]
     )
     idx = button_id["index"]
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
     if idx >= len(dfs) or not filenames or idx >= len(filenames):
         return no_update
     df = dfs[idx]
@@ -2834,14 +2883,14 @@ def show_selected_preview(n_clicks, contents, filenames):
 @app.callback(
     Output("datatype-output", "children"),
     Input("datatype-btn", "n_clicks"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     State("file-select", "value"),
     prevent_initial_call=True
 )
-def show_datatypes(n_clicks, contents, selected_file):
-    if contents is None:
+def show_datatypes(n_clicks, stored_data, selected_file):
+    if stored_data is None:
         return dbc.Alert("Upload a file first.", color="warning")
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
     if not dfs:
         return dbc.Alert("No valid dataset found.", color="warning")
     idx = selected_file if selected_file is not None else 0
@@ -2869,17 +2918,17 @@ def show_datatypes(n_clicks, contents, selected_file):
 @app.callback(
     Output("duplicate-output", "children"),
     Input("duplicate-btn", "n_clicks"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     State("file-select", "value"),
     prevent_initial_call=True
 )
-def show_duplicates(n_clicks, contents, selected_file):
-    if contents is None:
+def show_duplicates(n_clicks, stored_data, selected_file):
+    if stored_data is None:
         return dbc.Alert(
             "Upload a file first",
             color="warning"
         )
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
     if not dfs:
         return dbc.Alert(
             "No valid dataset found.",
@@ -2922,22 +2971,18 @@ def show_duplicates(n_clicks, contents, selected_file):
 @app.callback(
     Output("comparison-output", "children"),
     Input("compare-btn", "n_clicks"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     State("upload-data", "filename"),
     prevent_initial_call=True
 )
-def compare_files(n_clicks, contents, filenames):
-    if contents is None or not filenames or len(filenames) < 2:
+def compare_files(n_clicks, stored_data, filenames):
+    if stored_data is None or not filenames or len(filenames) < 2:
         return dbc.Alert("Upload at least 2 files to compare.", color="warning")
-    dfs = parse_multiple(contents)
+    cache_key, dfs = _load_with_key(stored_data)
     if len(dfs) < 2:
         return dbc.Alert("Please upload at least 2 datasets to compare.", color="warning")
     names = _disambiguate_names(filenames[:len(dfs)])
-    # Single-pass O(sum N_i * M_i) metrics computation across up to 20 datasets
-    comparison = pd.DataFrame([
-        _compute_dataset_metrics(df, name)
-        for df, name in zip(dfs, names)
-    ])
+    comparison = pd.DataFrame(_comparison_rows(cache_key, dfs, names))
     return dbc.Card(
         className="sa-surface sa-info-card",
         children=[
@@ -2965,13 +3010,13 @@ def compare_files(n_clicks, contents, filenames):
 @app.callback(
     Output("common-columns-output", "children"),
     Input("common-btn", "n_clicks"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     prevent_initial_call=True
 )
-def common_columns(n_clicks, contents):
-    if contents is None:
+def common_columns(n_clicks, stored_data):
+    if stored_data is None:
         return dbc.Alert("Upload at least 2 files first.", color="warning")
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
 
     if len(dfs) < 2:
         return dbc.Alert("Please upload at least 2 datasets to inspect common columns.", color="warning")
@@ -3093,44 +3138,55 @@ def quality_report(selected_file, stored_data):
     [Output("download-merged", "data"),
      Output("download-toast", "is_open", allow_duplicate=True)],
     Input("download-merged-btn", "n_clicks"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     State("merge-column", "value"),
     prevent_initial_call=True
 )
-def download_merged_file(n_clicks, contents, merge_col):
+def download_merged_file(n_clicks, stored_data, merge_col):
     logger.debug("Download merged requested for column: %s", merge_col)
-    if contents is None:
+    if stored_data is None:
         return None, no_update
     if merge_col is None:
         logger.debug("No merge column selected")
         return None, no_update
-    dfs = parse_multiple(contents)
+    cache_key, dfs = _load_with_key(stored_data)
     if len(dfs) < 2:
         return None, no_update
     if any(merge_col not in d.columns for d in dfs):
         return None, no_update
-    try:
-        merged = _merge_all_frames(dfs, merge_col, how="inner")
-    except Exception:
+    payload_key = (cache_key, merge_col) if cache_key else None
+    if payload_key is not None:
+        with _CACHE_LOCK:
+            cached_payload = _MERGED_CSV_CACHE.get(payload_key)
+            if cached_payload is not None:
+                _MERGED_CSV_CACHE.move_to_end(payload_key)
+                return cached_payload, True
+    merged, merge_error = _get_merged(cache_key, dfs, merge_col, how="inner")
+    if merge_error:
         return None, no_update
-    return dcc.send_data_frame(
+    payload = dcc.send_data_frame(
         merged.to_csv,
         "merged_dataset.csv",
         index=False
-    ), True
+    )
+    if payload_key is not None:
+        with _CACHE_LOCK:
+            _MERGED_CSV_CACHE[payload_key] = payload
+            _MERGED_CSV_CACHE.move_to_end(payload_key)
+            while len(_MERGED_CSV_CACHE) > _MAX_MERGED_CSV_ENTRIES:
+                _MERGED_CSV_CACHE.popitem(last=False)
+    return payload, True
 @app.callback(
     Output("heatmap-graph", "figure"),
     [Input("heatmap-btn", "n_clicks"),
-     Input("upload-data", "contents"),
+     Input("stored-data", "data"),
      Input("file-select", "value")],
     prevent_initial_call=True
 )
-def generate_heatmap(n_clicks, contents, selected_file):
-    if contents is None:
+def generate_heatmap(n_clicks, stored_data, selected_file):
+    if stored_data is None:
         return make_empty_figure("Upload a dataset with 2+ numeric columns to view correlations")
-    sliced = contents[:_MAX_FILES]
-    cache_key = _make_cache_key(_hash_contents(sliced))
-    dfs = parse_multiple(sliced)
+    cache_key, dfs = _load_with_key(stored_data)
     if len(dfs) == 0:
         return make_empty_figure("No valid dataset found")
 
@@ -3186,7 +3242,7 @@ def store_data(contents):
         return None
     sliced = contents[:_MAX_FILES]
     content_hash = _hash_contents(sliced)
-    dfs = parse_multiple(sliced)
+    dfs = parse_multiple(sliced, content_hash=content_hash)
     if not dfs:
         return None
     # Store only a tiny O(1) content hash token in the browser; server scopes it by owner_id
@@ -3195,7 +3251,7 @@ def store_data(contents):
     [Output("download-data","data"),
      Output("download-toast","is_open", allow_duplicate=True)],
     Input("download-btn","n_clicks"),
-    State("upload-data","contents"),
+    State("stored-data","data"),
     State("file-select","value"),
     State("filter-column", "value"),
     State("filter-operator", "value"),
@@ -3203,10 +3259,10 @@ def store_data(contents):
     State("column-select","value"),
     prevent_initial_call=True
 )
-def download_filtered(n_clicks, contents, selected_file, filter_col, filter_op, filter_val, selected_cols):
-    if contents is None:
+def download_filtered(n_clicks, stored_data, selected_file, filter_col, filter_op, filter_val, selected_cols):
+    if stored_data is None:
         return None, no_update
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
     if not dfs:
         return None, no_update
     idx = selected_file if selected_file is not None else 0
@@ -3241,7 +3297,7 @@ def download_filtered(n_clicks, contents, selected_file, filter_col, filter_op, 
     Input("download-report-btn", "n_clicks"),
     State("report-type", "value"),
     State("report-options", "value"),
-    State("upload-data", "contents"),
+    State("stored-data", "data"),
     State("file-select", "value"),
     prevent_initial_call=True
 )
@@ -3249,12 +3305,12 @@ def download_analysis_report(
     n_clicks,
     report_type,
     report_options,
-    contents,
+    stored_data,
     selected_file
 ):
-    if contents is None:
+    if stored_data is None:
         return None, no_update
-    dfs = parse_multiple(contents)
+    dfs = load_stored_data(stored_data)
     if not dfs:
         return None, no_update
     idx = selected_file if selected_file is not None else 0
